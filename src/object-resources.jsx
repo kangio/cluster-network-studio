@@ -3,9 +3,9 @@ import {
   ArrowRight,
   Braces,
   Check,
-  Download,
+  Download as ImportIcon,
   Network,
-  Upload,
+  Upload as ExportIcon,
   X,
 } from "lucide-react";
 import { objectDimensions, applyObjectChanges } from "./topology-model.js";
@@ -284,7 +284,7 @@ export function ObjectResources({
             进入评估工作台 <ArrowRight size={15} />
           </button>
           <label className="btn">
-            <Upload size={15} />
+            <ImportIcon size={15} aria-hidden="true" />
             {fileBusy ? "导入中…" : "批量导入"}
             <input
               type="file"
@@ -338,7 +338,7 @@ export function ObjectResources({
                   )
                 }
               >
-                <Download size={15} />
+                <ExportIcon size={15} aria-hidden="true" />
                 导出 JSON
               </button>
               <button
@@ -355,6 +355,7 @@ export function ObjectResources({
                   }
                 }}
               >
+                <ExportIcon size={15} aria-hidden="true" />
                 导出 Excel
               </button>
             </div>

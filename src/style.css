@@ -1213,11 +1213,106 @@ progress {
 .mini-topology .topology-controls {
   display: none;
 }
+.project-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(198px, 1fr));
+  gap: 20px;
+  overflow-x: auto;
+  padding: 2px 15px 16px;
+  scroll-padding-inline: 15px;
+  scroll-snap-type: x proximity;
+}
+.project-stage {
+  --stage-accent: #245fc1;
+  --stage-tint: #edf4ff;
+  min-width: 0;
+  min-height: 290px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafc;
+  padding: 0 10px 10px;
+  scroll-snap-align: start;
+}
+.project-stage--design {
+  --stage-accent: #6845a6;
+  --stage-tint: #f4effc;
+}
+.project-stage--construction {
+  --stage-accent: #9a550c;
+  --stage-tint: #fff4e5;
+}
+.project-stage--operations {
+  --stage-accent: #087364;
+  --stage-tint: #e8f7f3;
+}
+.project-stage-header {
+  position: relative;
+  min-height: 154px;
+  margin: -1px -11px 0;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--stage-accent);
+  border-radius: 12px 12px 0 0;
+  background: linear-gradient(160deg, var(--stage-tint), #fff);
+}
+.project-stage:not(:last-child) .project-stage-header::after {
+  content: "";
+  position: absolute;
+  top: 24px;
+  right: -15px;
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid #8399b6;
+  border-right: 2px solid #8399b6;
+  transform: rotate(45deg);
+}
+.project-stage-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 9px;
+  color: var(--stage-accent);
+}
+.project-stage-step span {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--stage-tint);
+  font-size: 11px;
+  font-weight: 750;
+}
+.project-stage-header h3 {
+  margin: 0 0 5px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.project-stage-header p,
+.project-stage-actions,
+.project-stage-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-stage-header p,
+.project-stage-empty {
+  margin: 0;
+  line-height: 1.55;
+}
+.project-stage-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 0;
+}
+.project-stage-empty {
+  padding: 16px 8px;
+  border: 1px dashed #d2ddeb;
+  border-radius: 8px;
+  background: #fff;
+  text-align: center;
+}
 .project-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 13px;
-  padding: 0 15px 15px;
+  gap: 9px;
 }
 .project-card {
   border: 1px solid var(--line);
@@ -1239,7 +1334,7 @@ progress {
   align-items: center;
   gap: 8px;
 }
-.project-card h3 {
+.project-card h4 {
   font-size: 16px;
   margin: 13px 0 5px;
 }
@@ -1251,6 +1346,7 @@ progress {
 .project-card-footer {
   border-top: 1px solid var(--line);
   padding-top: 10px;
+  flex-wrap: wrap;
 }
 .project-stats {
   display: flex;
@@ -1461,7 +1557,6 @@ progress {
     grid-template-columns: 1fr;
     gap: 0;
   }
-  .project-grid,
   .form-grid.four {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1531,8 +1626,7 @@ progress {
   .run-meta {
     display: none;
   }
-  .form-grid.two,
-  .project-grid {
+  .form-grid.two {
     grid-template-columns: 1fr;
   }
   .form-grid.three {
@@ -1571,57 +1665,6 @@ progress {
 .workspace strong {
   white-space: normal;
   line-height: 1.4;
-}
-.workspace-shortcuts {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  padding: 0 15px 15px;
-}
-.shortcut {
-  display: flex;
-  align-items: center;
-  text-align: left;
-  gap: 9px;
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #f9fbff;
-}
-.shortcut:hover {
-  border-color: #abc3ee;
-  background: #f1f7ff;
-}
-.shortcut > div:nth-child(2) {
-  flex: 1;
-}
-.shortcut strong,
-.shortcut small {
-  display: block;
-}
-.shortcut strong {
-  font-size: 12px;
-}
-.shortcut small {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.4;
-}
-.shortcut > svg {
-  color: #3973d5;
-  flex: none;
-}
-@media (max-width: 1150px) {
-  .workspace-shortcuts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 520px) {
-  .workspace-shortcuts {
-    grid-template-columns: 1fr;
-  }
 }
 .topology-roles {
   display: flex;

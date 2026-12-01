@@ -9,7 +9,6 @@ import React, {
 import { createRoot } from "react-dom/client";
 import {
   Activity,
-  ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -24,7 +23,7 @@ import {
   Clock3,
   Copy,
   Database,
-  FileDown,
+  Download as ImportIcon,
   FolderKanban,
   GitFork,
   HardDrive,
@@ -43,7 +42,7 @@ import {
   SlidersHorizontal,
   Target,
   TriangleAlert,
-  Upload,
+  Upload as ExportIcon,
   X,
   Zap,
 } from "lucide-react";
@@ -83,6 +82,14 @@ const MODULES = [
   ["simulation", "评估工作台", Activity, "04"],
 ];
 const STORAGE = "cluster-network-demo-v2";
+const PROJECT_STAGES = [
+  ["demand", "价值评估", "对照业务增长与现网容量，判断何时需要追加投资、能解决多大的缺口。", Search],
+  ["design", "方案验证", "用目标业务负载校核拟定组网的吞吐、时延和故障下的承载能力。", ShieldCheck],
+  ["construction", "建设提效", "在预算和组网规范内确定设备与上联配置，缩短项目交付工期，降低 TTM。", Network],
+  ["operations", "运营优化", "用现网负载定位拥塞链路，评估容量余量并验证调优效果。", Activity],
+];
+const DEFAULT_PROJECT_STAGE = "construction";
+const projectStage = (id) => PROJECT_STAGES.find(([key]) => key === id);
 const format = (n, d = 1) =>
   n == null
     ? "—"
@@ -153,6 +160,10 @@ function restoreProject(p) {
   const archived = [...p.history.filter(old), ...p.plans.filter(old)];
   const restored = {
     ...p,
+    stage:
+      p.id === seed.id
+        ? seed.stage
+        : (projectStage(p.stage)?.[0] ?? DEFAULT_PROJECT_STAGE),
     workload,
     display,
     history: p.history.filter((item) => !old(item)),
@@ -1364,117 +1375,114 @@ function SimPage({
   );
 }
 
-function ProjectPage({ projects, active, open, create, duplicate, navigate }) {
+function ProjectPage({ projects, active, open, create, duplicate }) {
   const [query, setQuery] = useState("");
+  const keyword = query.trim().toLowerCase();
   const matching = projects.filter((p) =>
-    (p.name + p.kind).toLowerCase().includes(query.toLowerCase()),
+    [p.name, p.kind, p.description, projectStage(p.stage)[1]].some((value) =>
+      value?.toLowerCase().includes(keyword),
+    ),
   );
   return (
     <>
       <Heading
         tag="01 / PROJECTS"
         title="项目中心"
-        description="组织不同场景的拓扑、业务负载、仿真任务和方案版本。"
+        description="从业务机会、方案设计、网络建设到持续运营，按主要决策阶段管理仿真项目。"
         actions={
-          <Btn primary icon={Plus} onClick={create}>
+          <Btn primary icon={Plus} onClick={() => create()}>
             新建项目
           </Btn>
         }
       />
       <Panel
-        title="全部项目"
-        sub={projects.length + " 个规划项目"}
+        title="项目阶段"
+        sub={keyword ? `找到 ${matching.length} 个项目` : `共 ${projects.length} 个项目`}
         action={
           <label className="search-box">
             <Search size={16} />
             <input
-              placeholder="搜索项目或场景"
+              aria-label="搜索项目、场景或阶段"
+              placeholder="搜索项目、场景或阶段"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
         }
       >
-        <div className="project-grid">
-          {matching.map((p) => (
-            <article
-              className={"project-card " + (p.id === active ? "current" : "")}
-              key={p.id}
-            >
-              <div className="project-card-top">
-                <div className="module-icon">
-                  <Database size={21} />
+        <div className="project-stage-grid">
+          {PROJECT_STAGES.map(([id, title, description, Icon], index) => {
+            const stageProjects = matching.filter((p) => p.stage === id);
+            return (
+              <section
+                className={`project-stage project-stage--${id}`}
+                key={id}
+                aria-labelledby={`stage-${id}`}
+              >
+                <header className="project-stage-header">
+                  <div className="project-stage-step">
+                    <span>阶段 {String(index + 1).padStart(2, "0")}</span>
+                    <Icon size={19} aria-hidden="true" />
+                  </div>
+                  <h3 id={`stage-${id}`}>{title}</h3>
+                  <p>{description}</p>
+                </header>
+                <div className="project-stage-actions">
+                  <span>{stageProjects.length} 个项目</span>
+                  <Btn icon={Plus} onClick={() => create(id)}>新建项目</Btn>
                 </div>
-                {p.id === active ? (
-                  <Badge>当前项目</Badge>
+                {stageProjects.length ? (
+                  <div className="project-grid">
+                    {stageProjects.map((p) => (
+                      <article
+                        className={"project-card " + (p.id === active ? "current" : "")}
+                        key={p.id}
+                      >
+                        <div className="project-card-top">
+                          <div className="module-icon">
+                            <Database size={21} />
+                          </div>
+                          {p.id === active ? (
+                            <Badge>当前项目</Badge>
+                          ) : (
+                            <Badge tone="gray">{p.kind}</Badge>
+                          )}
+                        </div>
+                        <h4>{p.name}</h4>
+                        <p>{p.description || p.kind}</p>
+                        <div className="project-stats">
+                          <span>
+                            <Network size={15} />{" "}
+                            {p.config.model
+                              ? p.config.model.clusters.length + " 个集群"
+                              : p.config.spines * 2 + " 台 Spine"}
+                          </span>
+                          <span>
+                            <History size={15} /> {p.history.length} 次仿真
+                          </span>
+                          <span>
+                            <GitFork size={15} /> {p.plans.length} 个方案
+                          </span>
+                        </div>
+                        <div className="project-card-footer">
+                          <button className="text-button" onClick={() => open(p.id)}>
+                            打开工作台 <ArrowRight size={15} />
+                          </button>
+                          <Btn icon={Copy} onClick={() => duplicate(p)}>
+                            复制
+                          </Btn>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
                 ) : (
-                  <Badge tone="gray">{p.kind}</Badge>
+                  <p className="project-stage-empty">
+                    {keyword ? "此阶段没有匹配的项目。" : "此阶段暂无项目。"}
+                  </p>
                 )}
-              </div>
-              <h3>{p.name}</h3>
-              <p>{p.description || p.kind}</p>
-              <div className="project-stats">
-                <span>
-                  <Network size={15} />{" "}
-                  {p.config.model
-                    ? p.config.model.clusters.length + " 个集群"
-                    : p.config.spines * 2 + " 台 Spine"}
-                </span>
-                <span>
-                  <History size={15} /> {p.history.length} 次仿真
-                </span>
-                <span>
-                  <GitFork size={15} /> {p.plans.length} 个方案
-                </span>
-              </div>
-              <div className="project-card-footer">
-                <button className="text-button" onClick={() => open(p.id)}>
-                  打开工作台 <ArrowRight size={15} />
-                </button>
-                <Btn icon={Copy} onClick={() => duplicate(p)}>
-                  复制
-                </Btn>
-              </div>
-            </article>
-          ))}
-        </div>
-        {!matching.length && (
-          <Empty
-            icon={Search}
-            title="未找到匹配的项目"
-            detail="试试其他项目名称或场景关键词。"
-          />
-        )}
-      </Panel>
-      <Panel
-        title="当前项目快捷操作"
-        sub={projects.find((p) => p.id === active)?.name}
-      >
-        <div className="workspace-shortcuts">
-          {MODULES.slice(1).map(([key, label, Icon]) => (
-            <button
-              key={key}
-              className="shortcut"
-              onClick={() => navigate(key)}
-            >
-              <div className="module-icon">
-                <Icon size={19} />
-              </div>
-              <div>
-                <strong>{label}</strong>
-                <small>
-                  {
-                    {
-                      resources: "编辑设备、连接及资源池",
-                      workload: "配置画像、矩阵及性能目标",
-                      simulation: "评估基线、比较候选并导出报告",
-                    }[key]
-                  }
-                </small>
-              </div>
-              <ArrowRight size={15} />
-            </button>
-          ))}
+              </section>
+            );
+          })}
         </div>
       </Panel>
     </>
@@ -1868,7 +1876,7 @@ function WorkloadPage({ project, patch, notify }) {
                   </label>
                   <div className="form-top">
                     <label className="btn">
-                      <Upload size={16} />
+                      <ImportIcon size={16} aria-hidden="true" />
                       导入 CSV / TSV
                       <input
                         hidden
@@ -1904,7 +1912,7 @@ function WorkloadPage({ project, patch, notify }) {
                   <div className="form-top">
                     <Badge>{matrix.length} 个通信批次</Badge>
                     <Btn
-                      icon={ArrowDownToLine}
+                      icon={ExportIcon}
                       onClick={() =>
                         download(
                           "通信矩阵.csv",
@@ -2428,7 +2436,7 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
     >
       <div className="panel-body actions">
         <label className="btn">
-          <Upload size={16} />
+          <ImportIcon size={16} aria-hidden="true" />
           批量导入
           <input
             type="file"
@@ -2438,6 +2446,7 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
           />
         </label>
         <Btn
+          icon={ExportIcon}
           onClick={() =>
             download(
               "原始配置.json",
@@ -2989,7 +2998,7 @@ function EvaluationPlans({
                       仿真复核
                     </Btn>
                     <Btn
-                      icon={Braces}
+                      icon={ExportIcon}
                       onClick={() =>
                         download(
                           p.name + ".json",
@@ -3001,7 +3010,7 @@ function EvaluationPlans({
                       方案 JSON
                     </Btn>
                     <Btn
-                      icon={DownloadIcon}
+                      icon={ExportIcon}
                       onClick={() => {
                         const g = topology(p.config);
                         download(
@@ -3045,7 +3054,7 @@ function EvaluationPlans({
                     >
                       配置清单
                     </Btn>
-                    <Btn primary icon={FileDown} onClick={() => exportPlan(p)}>
+                    <Btn primary icon={ExportIcon} onClick={() => exportPlan(p)}>
                       评估报告
                     </Btn>
                   </div>
@@ -3262,7 +3271,6 @@ function EvaluationPlans({
     </>
   );
 }
-const DownloadIcon = ArrowDownToLine;
 function App() {
   const [db, setDb] = useState(load);
   const pageFromHash = () =>
@@ -3282,6 +3290,7 @@ function App() {
   const [menu, setMenu] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState("通用网络规划");
+  const [stage, setStage] = useState(DEFAULT_PROJECT_STAGE);
   const [starter, setStarter] = useState("clos");
   const [clusterCount, setClusterCount] = useState(1);
   const [closSettings, setClosSettings] = useState({
@@ -3352,7 +3361,7 @@ function App() {
     worker.current = null;
     setTask(null);
   }
-  function open(id) {
+  function open(id, destination = "simulation") {
     abort();
     setDb((prev) => ({ ...prev, active: id }));
     setResult(null);
@@ -3361,7 +3370,7 @@ function App() {
     setWorkbenchTab("results");
     setSelectedFaults([]);
     setDialog(null);
-    changePage("simulation");
+    changePage(destination);
   }
   function launch(type, input, options = {}) {
     if (worker.current) return;
@@ -3625,6 +3634,7 @@ function App() {
       id,
       name: name.trim(),
       kind,
+      stage,
       history: [],
       plans: [],
       display: clone(DEFAULT_DISPLAY),
@@ -3784,10 +3794,11 @@ function App() {
               <ProjectPage
                 projects={db.projects}
                 active={p.id}
-                open={open}
-                create={() => {
+                open={(id) => open(id, "resources")}
+                create={(initialStage = DEFAULT_PROJECT_STAGE) => {
                   setName("");
                   setKind("通用网络规划");
+                  setStage(initialStage);
                   setStarter("clos");
                   setClusterCount(1);
                   setClosSettings({
@@ -3801,7 +3812,6 @@ function App() {
                   setDialog("new");
                 }}
                 duplicate={duplicate}
-                navigate={changePage}
               />
             )}
             {page === "resources" && (
@@ -3909,7 +3919,7 @@ function App() {
                 <Database size={17} />
                 <span>
                   <strong>{item.name}</strong>
-                  <small>{item.kind}</small>
+                  <small>{projectStage(item.stage)[1]} · {item.kind}</small>
                 </span>
                 {item.id === p.id ? (
                   <Check size={17} />
@@ -3922,7 +3932,7 @@ function App() {
         </Modal>
       )}
       {dialog === "new" && (
-        <Modal title="新建规划项目" close={() => setDialog(null)}>
+        <Modal title="新建项目" close={() => setDialog(null)}>
           <form
             className="modal-body new-form"
             onSubmit={(e) => {
@@ -3935,6 +3945,12 @@ function App() {
               label="项目名称"
               value={name}
               onChange={setName}
+            />
+            <Select
+              label="决策阶段"
+              value={stage}
+              onChange={setStage}
+              options={PROJECT_STAGES.map(([id, title], index) => [id, `${index + 1}. ${title}`])}
             />
             <Select
               label="场景类型"

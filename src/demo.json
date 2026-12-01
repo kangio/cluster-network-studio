@@ -2,6 +2,7 @@
   "id": "harbin",
   "name": "哈尔滨移动 A2 → A5 存储利旧",
   "kind": "存储网络改造",
+  "stage": "design",
   "description": "保留 A2 业务服务能力，评估 A5 新建网络与存量存储设备复用的性能及建设成本。",
   "config": {
     "spines": 8,
