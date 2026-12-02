@@ -1,5 +1,6 @@
 export const BATCH_KINDS = {
   "device-count": "启用设备数",
+  "instance-count": "实例副本数",
   "uplinks-per-leaf": "每 Leaf 上联数",
   "attachment-distribution": "接入分布",
 };
@@ -8,8 +9,30 @@ function active(row) {
   return row.enabled !== false;
 }
 
+export function deploymentSlots(spec, rule) {
+  return Math.min(
+    spec.slots ?? 1,
+    spec.cards == null ? Infinity : Math.floor(spec.cards / rule.cardsPerInstance),
+  );
+}
+
+function instanceCapacity(model, rule, includeReserve = false) {
+  const models = new Map(model.models.map((item) => [item.id, item]));
+  return model.devices.reduce(
+    (sum, device) =>
+      device.group === rule.group && (includeReserve || active(device))
+        ? sum + deploymentSlots(models.get(device.model), rule)
+        : sum,
+    0,
+  );
+}
+
 export function verifyBatchRules(model, devices, links, ports) {
   const groups = new Set((model.groups ?? []).map(({ id }) => id));
+  const computeModels = new Set(
+    model.models.filter(({ kind }) => kind === "compute").map(({ id }) => id),
+  );
+  const instanceGroups = new Set();
   for (const rule of model.batchRules ?? []) {
     if (
       !Object.hasOwn(BATCH_KINDS, rule.kind) ||
@@ -17,7 +40,22 @@ export function verifyBatchRules(model, devices, links, ports) {
       !rule.name.trim()
     )
       throw Error(rule.id + "的批量规则类型或名称无效");
-    if (rule.kind === "attachment-distribution") {
+    if (rule.kind === "instance-count") {
+      const members = model.devices.filter(({ group }) => group === rule.group);
+      if (
+        !groups.has(rule.group) ||
+        !members.length ||
+        members.some(({ model: id }) => !computeModels.has(id)) ||
+        instanceGroups.has(rule.group) ||
+        !Number.isInteger(rule.cardsPerInstance) ||
+        rule.cardsPerInstance < 1 ||
+        !Number.isInteger(rule.current) ||
+        rule.current < 1 ||
+        rule.current > Math.min(128, instanceCapacity(model, rule))
+      )
+        throw Error(rule.id + "的实例部署配置或计算容量无效");
+      instanceGroups.add(rule.group);
+    } else if (rule.kind === "attachment-distribution") {
       for (const field of ["sourceGroups", "targetGroups"]) {
         if (
           !Array.isArray(rule[field]) ||
@@ -88,6 +126,7 @@ export function batchDimensions(model, search) {
     field: "current",
     name: rule.name,
     kind: rule.kind,
+    cardsPerInstance: rule.cardsPerInstance,
     current: rule.current,
     enabled:
       search.object?.["batchRules/" + rule.id + "/current"]?.enabled === true,
@@ -100,6 +139,8 @@ export function validateBatchValue(model, dimension, value) {
   if (rule.kind === "attachment-distribution")
     return ["集中", "均衡"].includes(value);
   if (!Number.isInteger(value)) return false;
+  if (rule.kind === "instance-count")
+    return value >= 1 && value <= Math.min(128, instanceCapacity(model, rule, true));
   if (rule.kind === "device-count")
     return (
       value >= 0 &&

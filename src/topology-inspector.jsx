@@ -26,6 +26,9 @@ function DimensionCard({ item, edit, update, groupScope }) {
         {groupScope && <span className="badge gray">分组规则</span>}
       </div>
       {groupScope && <div className="dimension-scope">{groupScope}</div>}
+      {item.kind === "instance-count" && (
+        <div className="dimension-scope">{item.cardsPerInstance} 卡 / 实例</div>
+      )}
       <div className="inspector-baseline">
         {item.field === "enabled" ? (
           <select
@@ -122,7 +125,8 @@ function scopeOf(selection, graph, model, dimensions) {
   const ruleIds = new Set(
     (model.batchRules ?? [])
       .filter((rule) => {
-        if (rule.kind === "device-count") return groupIds.has(rule.group);
+        if (rule.kind === "device-count" || rule.kind === "instance-count")
+          return groupIds.has(rule.group);
         if (rule.kind === "uplinks-per-leaf")
           return (
             rule.leafGroups?.some((group) => groupIds.has(group)) ||

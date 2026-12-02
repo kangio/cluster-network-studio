@@ -1,7 +1,9 @@
 import {
   inspectModel,
   objectCapacity,
+  compareResourceUsage,
   objectCost,
+  objectResourceUsage,
   objectTopology,
   objectDimensions,
   objectCandidates,
@@ -610,7 +612,7 @@ function run(c, w, limits, fault, detail) {
               sum + (endpoint.profile?.latencyMs ?? c.deviceMs),
             0,
           ) +
-          hops.length * 0.003,
+          hops.length * 0.003 + (flow.delayMs ?? 0),
       });
     }
   });
@@ -836,7 +838,7 @@ function run(c, w, limits, fault, detail) {
     });
   }
   const checks = [...networkChecks, ...(serviceResult?.checks ?? [])];
-  if (offered.length)
+  if (offered.length && !service?.profiles.every(({ deployment }) => deployment))
     checks.push({
       key: "delivery",
       label: "通信完成率",
@@ -1236,7 +1238,7 @@ export function optimize(
     const row = {
       id: "P" + String(rows.length + 1).padStart(3, "0"),
       ...(c.model ? { changes: change.changes } : { config }),
-      cost: legal || !config.model ? cost(config).total : null,
+      resources: legal ? objectResourceUsage(topology(config)) : null,
       issues,
       cap,
       legal,
@@ -1299,24 +1301,30 @@ export function optimize(
   const scores = new Map(
     feasible.map((row) => [row.id, objectiveMetrics(row.result)]),
   );
+  const resourceFront = new Set(
+    feasible.filter((row) =>
+        !feasible.some((other) => compareResourceUsage(other.resources, row.resources) === -1),
+    ),
+  );
   for (const r of feasible)
-    r.pareto = !feasible.some(
-      (s) =>
-        s.cost <= r.cost &&
+    r.pareto = !feasible.some((s) => {
+      const order = compareResourceUsage(s.resources, r.resources);
+      return (
+        order !== null && order <= 0 &&
         scores.get(s.id).throughput >= scores.get(r.id).throughput &&
         scores.get(s.id).p99 <= scores.get(r.id).p99 &&
-        (s.cost < r.cost ||
+        (order < 0 ||
           scores.get(s.id).throughput > scores.get(r.id).throughput ||
-          scores.get(s.id).p99 < scores.get(r.id).p99),
-    );
+          scores.get(s.id).p99 < scores.get(r.id).p99)
+      );
+    });
   feasible.sort(
     (a, b) =>
       (search.objective === "throughput"
         ? scores.get(b.id).throughput - scores.get(a.id).throughput
-        : search.objective === "margin"
-          ? b.margin - a.margin
-          : a.cost - b.cost) ||
-      a.cost - b.cost ||
+        : search.objective === "margin" ? b.margin - a.margin : 0) ||
+      Number(resourceFront.has(b)) - Number(resourceFront.has(a)) ||
+      b.margin - a.margin ||
       scores.get(a.id).p99 - scores.get(b.id).p99,
   );
   const legal = rows.filter((r) => r.legal);

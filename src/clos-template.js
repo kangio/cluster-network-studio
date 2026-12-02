@@ -627,7 +627,7 @@ export function migrateClos(project) {
     ...retained,
     config: { model },
     workload: { ...workload, matrix },
-    search: { objective: search.objective ?? "cost", object },
+    search: { objective: ["throughput", "margin"].includes(search.objective) ? search.objective : "resources", object },
     limits: {
       util: limits.util,
       ...(workload.mode !== "service" ? { p99: limits.p99 } : {}),
@@ -677,7 +677,7 @@ export function newTopologyProject(start, clusterCount, settings = {}) {
         matrix: "",
       },
       limits: { util: 100 },
-      search: { objective: "cost", object: {} },
+      search: { objective: "resources", object: {} },
     };
   const {
     spines = 2,
@@ -765,6 +765,6 @@ export function newTopologyProject(start, clusterCount, settings = {}) {
       })),
     },
     limits: { util: 100 },
-    search: { objective: "cost", object: {} },
+    search: { objective: "resources", object: {} },
   };
 }

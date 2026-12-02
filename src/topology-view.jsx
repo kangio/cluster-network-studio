@@ -54,6 +54,9 @@ export function deviceGroupTitle(graph, device, tier) {
 }
 
 function collect(graph, network, mode, focus, reserve) {
+  const crossClusterNetworks = new Set(
+    graph.links.filter(({ interCluster }) => interCluster).map(({ network }) => network),
+  );
   const enabled = graph.links.filter(
     (link) => !link.down && (!network || link.network === network),
   );
@@ -90,7 +93,10 @@ function collect(graph, network, mode, focus, reserve) {
   const projection = new Map();
   for (const device of devices) {
     const networks = [...(incident.get(device.id)?.networks ?? [])];
-    const lane = network || (networks.length === 1 ? networks[0] : "shared");
+    const clusterLane = device.plane && networks.some((id) => crossClusterNetworks.has(id));
+    const lane = clusterLane
+      ? "cluster/" + device.plane
+      : network || (networks.length === 1 ? networks[0] : "shared");
     const type = tiers.get(device.id);
     const key =
       mode === "group" ? deviceGroupKey(device, type) + "@" + lane : device.id;
@@ -119,11 +125,12 @@ function collect(graph, network, mode, focus, reserve) {
     if (!a || !b || a === b) continue;
     const key = JSON.stringify([a, b].sort());
     if (!edges.has(key))
-      edges.set(key, { key, a, b, ids: [], capacity: 0, up: 0 });
+      edges.set(key, { key, a, b, ids: [], capacity: 0, up: 0, interCluster: false });
     const edge = edges.get(key);
     edge.ids.push(link.id);
     edge.capacity += link.down ? 0 : link.gbps;
     edge.up += Number(!link.down);
+    edge.interCluster ||= link.interCluster;
   }
   return { nodes: [...nodes.values()], edges: [...edges.values()] };
 }
@@ -290,8 +297,13 @@ export function ObjectGraphView({
     nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
   }
   const layout = useMemo(
-    () => arrange(nodes, graph.networkNames, mode),
-    [nodes, graph.networkNames, mode],
+    () => arrange(nodes, {
+      ...graph.networkNames,
+      ...Object.fromEntries(
+        Object.entries(graph.clusterNames ?? {}).map(([id, name]) => ["cluster/" + id, name]),
+      ),
+    }, mode),
+    [nodes, graph.networkNames, graph.clusterNames, mode],
   );
   const activeIds = new Set(selection?.ids ?? []);
   const linksSelected =
@@ -460,15 +472,16 @@ export function ObjectGraphView({
                           : edge.ids.length + " 条物理链路",
                     }),
                   )}
-                  aria-label={
+                  aria-label={(edge.interCluster ? "跨集群 · " : "") + (
                     edge.ids.length === 1
                       ? edge.ids[0]
                       : edge.ids.length + " 条链路 " + edge.ids[0]
-                  }
-                  className={"topology-edge" + (hot ? " selected" : "")}
+                  )}
+                  className={"topology-edge" + (edge.interCluster ? " inter-cluster" : "") + (hot ? " selected" : "")}
                   opacity={emphasis && !hot ? 0.26 : 1}
                 >
                   <title>
+                    {edge.interCluster ? "跨集群 · " : ""}
                     {edge.ids.length} 条链路 · {edge.capacity} Gbps
                     {edge.up ? "" : " · 预留"}
                   </title>
@@ -485,6 +498,14 @@ export function ObjectGraphView({
                     strokeDasharray={edge.up ? undefined : "5 5"}
                     pointerEvents="none"
                   />
+                  {edge.interCluster && mode === "group" && (
+                    <g transform={`translate(${(a.x + b.x) / 2}, ${Math.min(a.y - a.h / 2, b.y - b.h / 2) - 19})`}>
+                      <rect className="topology-inter-cluster-chip" x="-86" y="-13" width="172" height="22" rx="6" />
+                      <text className="topology-inter-cluster-label" y="2" textAnchor="middle">
+                        跨集群 · {edge.up} 条链路 · {edge.capacity} Gbps
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}

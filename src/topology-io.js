@@ -224,7 +224,7 @@ export function singleClusterBundle() {
     },
     limits: { util: 100, clusters: { "cluster-01": { pb: 0.25 } } },
     search: {
-      objective: "cost",
+      objective: "resources",
       object: { "links/uplink-01/gbps": { enabled: true, values: "25,100" } },
     },
   };

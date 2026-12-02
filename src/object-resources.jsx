@@ -8,7 +8,7 @@ import {
   Upload as ExportIcon,
   X,
 } from "lucide-react";
-import { objectDimensions, applyObjectChanges } from "./topology-model.js";
+import { objectDimensions, applyObjectChanges, objectResourceUsage } from "./topology-model.js";
 import { validateBatchValue } from "./topology-batch.js";
 import { OBJECT_SHEETS, writeObjectWorkbook } from "./topology-io.js";
 import {
@@ -33,6 +33,23 @@ const displayValue = (value) =>
 const visible = (row) => row.enabled !== false;
 
 export { ObjectGraphView };
+
+export function resourceUsageLabels(usage, showInventory = false) {
+  if (!usage) return [];
+  return [
+    ...Object.entries(usage.cards).map(([model, used]) => {
+      const available = usage.inventory[model];
+      const label = model.replace(/ 计算节点$/, "");
+      return label + " " + used +
+        (showInventory && available != null ? " / " + available : "") + " 卡";
+    }),
+    `计算节点 ${usage.computeNodes} 台`,
+    ...(usage.storageNodes ? [`存储节点 ${usage.storageNodes} 台`] : []),
+    `交换机 ${usage.switches} 台（${usage.leaves} Leaf / ${usage.spines} Spine）`,
+    ...(usage.uplinks ? [`上联 ${usage.uplinks} 条 / ${usage.uplinkGbps} Gbps`] : []),
+    ...(usage.interconnects ? [`跨集群 ${usage.interconnects * 2} 端口 / ${usage.interconnectGbps} Gbps`] : []),
+  ];
+}
 
 function objectColumns(section, graph, model) {
   const name = (key) => graph.clusterNames[key] ?? key ?? "共享";
@@ -71,6 +88,9 @@ function objectColumns(section, graph, model) {
           ],
       ],
       ["物理端口", (r) => r.portCount],
+      ...(model.models.some(({ cards }) => cards != null)
+        ? [["加速卡 / 节点", (r) => r.cards ?? "—"]]
+        : []),
       ["最大端口速率", (r) => r.maxGbps + " Gbps"],
       [
         "交换容量",
@@ -306,6 +326,19 @@ export function ObjectResources({
           </button>
         </div>
       </div>
+      <section className="panel resource-usage">
+          <div className="panel-head">
+            <div>
+              <h2>资源占用</h2>
+              <p>按已启用设备和链路统计。计算卡显示部署占用 / 可用卡数，带宽按单向速率合计。</p>
+            </div>
+          </div>
+          <div className="panel-body resource-usage-values">
+            {resourceUsageLabels(objectResourceUsage(graph), true).map((label) => (
+              <strong key={label}>{label}</strong>
+            ))}
+          </div>
+      </section>
       <div className="topology-workspace" ref={workspace}>
         <section className="panel topology-stage">
           <div className="panel-head">

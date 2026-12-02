@@ -1,5 +1,6 @@
 import {
   batchDimensions,
+  deploymentSlots,
   reconcileBatches,
   validateBatchValue,
   verifyBatchRules,
@@ -93,6 +94,8 @@ export function inspectModel(model) {
       (model.cost !== undefined && !number(model.cost)) ||
       (model.switchGbps !== undefined &&
         (model.kind !== "switch" || !number(model.switchGbps, 0.01))) ||
+      (model.cards !== undefined &&
+        (model.kind !== "compute" || !Number.isInteger(model.cards) || model.cards < 1)) ||
       (model.slots !== undefined &&
         (model.kind !== "compute" ||
           !Number.isInteger(model.slots) ||
@@ -333,6 +336,9 @@ export function objectTopology(model, fault) {
       failed.has(b) ||
       (fault?.type === "link" && fault.id === row.id);
     const network = row.network ?? "fabric";
+    const aCluster = data.devices.get(a).cluster;
+    const bCluster = data.devices.get(b).cluster;
+    const interCluster = Boolean(aCluster && bCluster && aCluster !== bCluster);
     const link = {
       id: row.id,
       a,
@@ -342,8 +348,10 @@ export function objectTopology(model, fault) {
       ports: 1,
       gbps: row.gbps,
       network,
+      interCluster,
       plane: null,
       type:
+        interCluster ? "跨集群" :
         data.deviceModels.get(a).kind === "switch" &&
         data.deviceModels.get(b).kind === "switch"
           ? "上联"
@@ -368,6 +376,7 @@ export function objectTopology(model, fault) {
     links,
     endpoints,
     planes,
+    deployments: (model.batchRules ?? []).filter(({ kind }) => kind === "instance-count"),
     switchBudgets,
     adjacencies,
     distances: new Map(),
@@ -385,6 +394,73 @@ export function objectTopology(model, fault) {
       [...data.networks.values()].map(({ id, name }) => [id, name]),
     ),
   };
+}
+
+export function instancePlacements(graph, deployment) {
+  const members = graph.devices.filter(
+    (device) => device.group === deployment.group && graph.endpoints[device.id],
+  );
+  const placements = [];
+  for (let slot = 0; placements.length < deployment.current; slot++) {
+    const available = members.filter(
+      ({ id }) => slot < deploymentSlots(graph.endpoints[id].profile, deployment),
+    );
+    if (!available.length) throw Error(deployment.name + " · 实例容量不足");
+    placements.push(...available.slice(0, deployment.current - placements.length));
+  }
+  return placements;
+}
+
+export function objectResourceUsage(graph) {
+  const cards = new Map();
+  const inventory = new Map();
+  const switches = graph.devices.filter(
+    (device) => present(device) && (!graph.objectModel || device.kind === "switch"),
+  );
+  for (const device of graph.devices) {
+    const spec = graph.endpoints[device.id]?.profile;
+    if (device.kind === "compute" && spec?.cards) {
+      inventory.set(device.modelName, (inventory.get(device.modelName) ?? 0) + spec.cards);
+      cards.set(device.modelName, 0);
+    }
+  }
+  for (const deployment of graph.deployments ?? []) {
+    for (const { modelName } of instancePlacements(graph, deployment))
+      cards.set(modelName, (cards.get(modelName) ?? 0) + deployment.cardsPerInstance);
+  }
+  const links = graph.links.filter(({ interCluster, down }) => interCluster && !down);
+  const uplinks = graph.links.filter(({ type, down }) => type === "上联" && !down);
+  const endpoints = Object.values(graph.endpoints);
+  return {
+    cards: Object.fromEntries(cards),
+    inventory: Object.fromEntries(inventory),
+    switches: switches.length,
+    computeNodes: sum(endpoints.filter(({ kind }) => kind === "C"), (endpoint) => graph.objectModel ? 1 : endpoint.nodes),
+    storageNodes: sum(endpoints.filter(({ kind }) => kind === "S"), ({ nodes }) => nodes),
+    leaves: switches.filter(({ type }) => /leaf|tor|接入/i.test(type)).length,
+    spines: switches.filter(({ type }) => /spine|core|核心|汇聚/i.test(type)).length,
+    interconnects: links.length,
+    interconnectGbps: sum(links, ({ gbps }) => gbps),
+    uplinks: sum(uplinks, ({ ports }) => ports),
+    uplinkGbps: sum(uplinks, ({ gbps }) => gbps),
+  };
+}
+
+export function compareResourceUsage(a, b) {
+  const kinds = new Set([...Object.keys(a.cards), ...Object.keys(b.cards)]);
+  const differences = [
+    ...[...kinds].map((kind) => (a.cards[kind] ?? 0) - (b.cards[kind] ?? 0)),
+    a.switches - b.switches,
+    a.computeNodes - b.computeNodes,
+    a.storageNodes - b.storageNodes,
+    a.uplinks - b.uplinks,
+    a.uplinkGbps - b.uplinkGbps,
+    a.interconnects - b.interconnects,
+    a.interconnectGbps - b.interconnectGbps,
+  ];
+  const smaller = differences.some((difference) => difference < 0);
+  const larger = differences.some((difference) => difference > 0);
+  return smaller && larger ? null : smaller ? -1 : larger ? 1 : 0;
 }
 
 export function objectRoute(graph, { src, dst }, index) {
