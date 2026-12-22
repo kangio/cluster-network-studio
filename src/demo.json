@@ -70,37 +70,27 @@
     "services": [
       {
         "domain": "D01",
-        "model": "DeepSeek-V3",
+        "model": "Qwen3-32B",
         "rate": 75,
         "input": 1800,
         "output": 80,
         "instances": 8,
-        "slots": 8,
-        "prefillRate": 60000,
-        "decodeMs": 8,
         "readMB": 64,
         "background": 10,
         "ttftLimit": 110,
-        "tpotLimit": 12,
-        "goodputLimit": 60,
-        "completionLimit": 99
+        "tpotLimit": 12
       },
       {
         "domain": "D02",
-        "model": "DeepSeek-V4",
+        "model": "Qwen3-32B",
         "rate": 160,
         "input": 1800,
         "output": 64,
         "instances": 12,
-        "slots": 8,
-        "prefillRate": 60000,
-        "decodeMs": 8,
         "readMB": 256,
         "background": 18,
         "ttftLimit": 115,
-        "tpotLimit": 12,
-        "goodputLimit": 130,
-        "completionLimit": 99
+        "tpotLimit": 12
       }
     ]
   },

@@ -1,0 +1,218 @@
+{
+  "model": {
+    "version": 1,
+    "clusters": [
+      {
+        "id": "cluster-01",
+        "name": "推理集群"
+      }
+    ],
+    "networks": [
+      {
+        "id": "data",
+        "name": "业务网络"
+      }
+    ],
+    "models": [
+      {
+        "id": "switch-100",
+        "name": "24 口 100G 交换机",
+        "kind": "switch",
+        "portCount": 24,
+        "maxGbps": 100,
+        "ratesGbps": [
+          25,
+          100
+        ],
+        "switchGbps": 1200
+      },
+      {
+        "id": "switch-200",
+        "name": "32 口 200G 交换机",
+        "kind": "switch",
+        "portCount": 32,
+        "maxGbps": 200,
+        "ratesGbps": [
+          25,
+          100,
+          200
+        ],
+        "switchGbps": 3200
+      },
+      {
+        "id": "compute",
+        "name": "100G 计算节点",
+        "kind": "compute",
+        "cards": 8,
+        "cardModel": "950 PR",
+        "portCount": 1,
+        "maxGbps": 100,
+        "slots": 8
+      },
+      {
+        "id": "storage",
+        "name": "100G 存储节点",
+        "kind": "storage",
+        "portCount": 1,
+        "maxGbps": 100,
+        "capacityPB": 0.25,
+        "readGBps": 11,
+        "writeGBps": 8,
+        "iops": 20000,
+        "latencyMs": 0.2
+      }
+    ],
+    "devices": [
+      {
+        "id": "leaf-a",
+        "model": "switch-100",
+        "role": "计算 Leaf"
+      },
+      {
+        "id": "leaf-b",
+        "model": "switch-200",
+        "role": "存储 Leaf"
+      },
+      {
+        "id": "compute-01",
+        "model": "compute",
+        "cluster": "cluster-01"
+      },
+      {
+        "id": "storage-01",
+        "model": "storage"
+      }
+    ],
+    "ports": [
+      {
+        "id": "a-nic",
+        "device": "leaf-a"
+      },
+      {
+        "id": "a-u1",
+        "device": "leaf-a"
+      },
+      {
+        "id": "a-u2",
+        "device": "leaf-a"
+      },
+      {
+        "id": "b-nic",
+        "device": "leaf-b"
+      },
+      {
+        "id": "b-u1",
+        "device": "leaf-b"
+      },
+      {
+        "id": "b-u2",
+        "device": "leaf-b"
+      },
+      {
+        "id": "c-nic",
+        "device": "compute-01"
+      },
+      {
+        "id": "s-nic",
+        "device": "storage-01"
+      }
+    ],
+    "links": [
+      {
+        "id": "compute-access",
+        "a": "c-nic",
+        "b": "a-nic",
+        "gbps": 100,
+        "network": "data"
+      },
+      {
+        "id": "storage-access",
+        "a": "b-nic",
+        "b": "s-nic",
+        "gbps": 100,
+        "network": "data"
+      },
+      {
+        "id": "uplink-01",
+        "a": "a-u1",
+        "b": "b-u1",
+        "gbps": 25,
+        "network": "data",
+        "upgradeCostPerGbps": 0.02
+      },
+      {
+        "id": "uplink-02",
+        "a": "a-u2",
+        "b": "b-u2",
+        "gbps": 100,
+        "network": "data",
+        "enabled": false,
+        "state": "added",
+        "cost": 2
+      }
+    ],
+    "pools": [
+      {
+        "id": "storage-pool",
+        "kind": "storage",
+        "members": [
+          "storage-01"
+        ],
+        "clusters": [
+          "cluster-01"
+        ]
+      }
+    ]
+  },
+  "workload": {
+    "mode": "service",
+    "seconds": 5,
+    "duration": 60,
+    "profiles": [
+      {
+        "domain": "cluster-01",
+        "model": "推理服务",
+        "instances": 4,
+        "peak": 8,
+        "messageMB": 64,
+        "interval": 8,
+        "hotspot": 0,
+        "checkpoint": 16,
+        "loadShare": 0,
+        "readShare": 100
+      }
+    ],
+    "matrix": "时间ms,源端点,目的端点,消息MB,并发,类型,集群\n0,storage-01,compute-01,128,5,模型读取,cluster-01",
+    "services": [
+      {
+        "domain": "cluster-01",
+        "model": "Qwen3-32B",
+        "rate": 36,
+        "input": 1800,
+        "output": 80,
+        "instances": 4,
+        "readMB": 128,
+        "background": 0,
+        "ttftLimit": 150,
+        "tpotLimit": 12
+      }
+    ]
+  },
+  "limits": {
+    "util": 100,
+    "clusters": {
+      "cluster-01": {
+        "pb": 0.25
+      }
+    }
+  },
+  "search": {
+    "objective": "resources",
+    "object": {
+      "links/uplink-01/gbps": {
+        "enabled": true,
+        "values": "25,100"
+      }
+    }
+  }
+}

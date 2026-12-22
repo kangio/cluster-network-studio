@@ -1,0 +1,831 @@
+{
+  "model": {
+    "version": 1,
+    "clusters": [
+      {
+        "id": "P",
+        "name": "集群 A"
+      },
+      {
+        "id": "D",
+        "name": "集群 B"
+      }
+    ],
+    "networks": [
+      {
+        "id": "fabric",
+        "name": "参数面"
+      }
+    ],
+    "models": [
+      {
+        "id": "sw",
+        "kind": "switch",
+        "name": "汇聚交换机",
+        "portCount": 32,
+        "maxGbps": 800,
+        "switchGbps": 12800
+      },
+      {
+        "id": "core",
+        "kind": "switch",
+        "name": "核心交换机",
+        "portCount": 32,
+        "maxGbps": 800,
+        "switchGbps": 1600
+      },
+      {
+        "id": "P-node",
+        "kind": "compute",
+        "name": "计算节点 A",
+        "cards": 16,
+        "portCount": 1,
+        "maxGbps": 400,
+        "cardModel": "950 PR"
+      },
+      {
+        "id": "D-node",
+        "kind": "compute",
+        "name": "计算节点 B",
+        "cards": 16,
+        "portCount": 1,
+        "maxGbps": 400,
+        "cardModel": "950 DT"
+      }
+    ],
+    "devices": [
+      {
+        "id": "core-1",
+        "model": "core",
+        "role": "Core"
+      },
+      {
+        "id": "P-node-1",
+        "model": "P-node",
+        "role": "compute",
+        "group": "P-pool",
+        "cluster": "P"
+      },
+      {
+        "id": "P-node-2",
+        "model": "P-node",
+        "role": "compute",
+        "group": "P-pool",
+        "cluster": "P"
+      },
+      {
+        "id": "P-node-3",
+        "model": "P-node",
+        "role": "compute",
+        "group": "P-pool",
+        "cluster": "P"
+      },
+      {
+        "id": "P-node-4",
+        "model": "P-node",
+        "role": "compute",
+        "group": "P-pool",
+        "cluster": "P"
+      },
+      {
+        "id": "P-node-5",
+        "model": "P-node",
+        "role": "compute",
+        "group": "P-pool",
+        "cluster": "P"
+      },
+      {
+        "id": "P-node-6",
+        "model": "P-node",
+        "role": "compute",
+        "group": "P-pool",
+        "cluster": "P"
+      },
+      {
+        "id": "P-leaf",
+        "model": "sw",
+        "cluster": "P",
+        "role": "Leaf"
+      },
+      {
+        "id": "P-spine",
+        "model": "sw",
+        "cluster": "P",
+        "role": "Spine"
+      },
+      {
+        "id": "D-node-1",
+        "model": "D-node",
+        "role": "compute",
+        "group": "D-pool",
+        "cluster": "D"
+      },
+      {
+        "id": "D-node-2",
+        "model": "D-node",
+        "role": "compute",
+        "group": "D-pool",
+        "cluster": "D"
+      },
+      {
+        "id": "D-node-3",
+        "model": "D-node",
+        "role": "compute",
+        "group": "D-pool",
+        "cluster": "D"
+      },
+      {
+        "id": "D-node-4",
+        "model": "D-node",
+        "role": "compute",
+        "group": "D-pool",
+        "cluster": "D"
+      },
+      {
+        "id": "D-node-5",
+        "model": "D-node",
+        "role": "compute",
+        "group": "D-pool",
+        "cluster": "D"
+      },
+      {
+        "id": "D-node-6",
+        "model": "D-node",
+        "role": "compute",
+        "group": "D-pool",
+        "cluster": "D"
+      },
+      {
+        "id": "D-leaf",
+        "model": "sw",
+        "cluster": "D",
+        "role": "Leaf"
+      },
+      {
+        "id": "D-spine",
+        "model": "sw",
+        "cluster": "D",
+        "role": "Spine"
+      }
+    ],
+    "groups": [
+      {
+        "id": "P-pool",
+        "name": "计算池 A"
+      },
+      {
+        "id": "D-pool",
+        "name": "计算池 B"
+      }
+    ],
+    "ports": [
+      {
+        "id": "P-node-1-access-a",
+        "device": "P-node-1"
+      },
+      {
+        "id": "P-node-1-access-b",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-node-2-access-a",
+        "device": "P-node-2"
+      },
+      {
+        "id": "P-node-2-access-b",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-node-3-access-a",
+        "device": "P-node-3"
+      },
+      {
+        "id": "P-node-3-access-b",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-node-4-access-a",
+        "device": "P-node-4"
+      },
+      {
+        "id": "P-node-4-access-b",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-node-5-access-a",
+        "device": "P-node-5"
+      },
+      {
+        "id": "P-node-5-access-b",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-node-6-access-a",
+        "device": "P-node-6"
+      },
+      {
+        "id": "P-node-6-access-b",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-1-a",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-1-b",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-up-2-a",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-2-b",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-up-3-a",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-3-b",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-up-4-a",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-4-b",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-up-5-a",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-5-b",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-up-6-a",
+        "device": "P-leaf"
+      },
+      {
+        "id": "P-up-6-b",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-1-a",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-1-b",
+        "device": "core-1"
+      },
+      {
+        "id": "P-core-2-a",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-2-b",
+        "device": "core-1"
+      },
+      {
+        "id": "D-node-1-access-a",
+        "device": "D-node-1"
+      },
+      {
+        "id": "D-node-1-access-b",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-node-2-access-a",
+        "device": "D-node-2"
+      },
+      {
+        "id": "D-node-2-access-b",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-node-3-access-a",
+        "device": "D-node-3"
+      },
+      {
+        "id": "D-node-3-access-b",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-node-4-access-a",
+        "device": "D-node-4"
+      },
+      {
+        "id": "D-node-4-access-b",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-node-5-access-a",
+        "device": "D-node-5"
+      },
+      {
+        "id": "D-node-5-access-b",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-node-6-access-a",
+        "device": "D-node-6"
+      },
+      {
+        "id": "D-node-6-access-b",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-1-a",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-1-b",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-up-2-a",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-2-b",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-up-3-a",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-3-b",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-up-4-a",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-4-b",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-up-5-a",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-5-b",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-up-6-a",
+        "device": "D-leaf"
+      },
+      {
+        "id": "D-up-6-b",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-1-a",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-1-b",
+        "device": "core-1"
+      },
+      {
+        "id": "D-core-2-a",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-2-b",
+        "device": "core-1"
+      },
+      {
+        "id": "P-core-3-a",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-3-b",
+        "device": "core-1"
+      },
+      {
+        "id": "P-core-4-a",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-4-b",
+        "device": "core-1"
+      },
+      {
+        "id": "P-core-5-a",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-5-b",
+        "device": "core-1"
+      },
+      {
+        "id": "P-core-6-a",
+        "device": "P-spine"
+      },
+      {
+        "id": "P-core-6-b",
+        "device": "core-1"
+      },
+      {
+        "id": "D-core-3-a",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-3-b",
+        "device": "core-1"
+      },
+      {
+        "id": "D-core-4-a",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-4-b",
+        "device": "core-1"
+      },
+      {
+        "id": "D-core-5-a",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-5-b",
+        "device": "core-1"
+      },
+      {
+        "id": "D-core-6-a",
+        "device": "D-spine"
+      },
+      {
+        "id": "D-core-6-b",
+        "device": "core-1"
+      }
+    ],
+    "links": [
+      {
+        "id": "P-node-1-access",
+        "a": "P-node-1-access-a",
+        "b": "P-node-1-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-node-2-access",
+        "a": "P-node-2-access-a",
+        "b": "P-node-2-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-node-3-access",
+        "a": "P-node-3-access-a",
+        "b": "P-node-3-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-node-4-access",
+        "a": "P-node-4-access-a",
+        "b": "P-node-4-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-node-5-access",
+        "a": "P-node-5-access-a",
+        "b": "P-node-5-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-node-6-access",
+        "a": "P-node-6-access-a",
+        "b": "P-node-6-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-up-1",
+        "a": "P-up-1-a",
+        "b": "P-up-1-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-up-2",
+        "a": "P-up-2-a",
+        "b": "P-up-2-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-up-3",
+        "a": "P-up-3-a",
+        "b": "P-up-3-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-up-4",
+        "a": "P-up-4-a",
+        "b": "P-up-4-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-up-5",
+        "a": "P-up-5-a",
+        "b": "P-up-5-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-up-6",
+        "a": "P-up-6-a",
+        "b": "P-up-6-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "P-core-1",
+        "a": "P-core-1-a",
+        "b": "P-core-1-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2
+      },
+      {
+        "id": "P-core-2",
+        "a": "P-core-2-a",
+        "b": "P-core-2-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2
+      },
+      {
+        "id": "D-node-1-access",
+        "a": "D-node-1-access-a",
+        "b": "D-node-1-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-node-2-access",
+        "a": "D-node-2-access-a",
+        "b": "D-node-2-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-node-3-access",
+        "a": "D-node-3-access-a",
+        "b": "D-node-3-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-node-4-access",
+        "a": "D-node-4-access-a",
+        "b": "D-node-4-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-node-5-access",
+        "a": "D-node-5-access-a",
+        "b": "D-node-5-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-node-6-access",
+        "a": "D-node-6-access-a",
+        "b": "D-node-6-access-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-up-1",
+        "a": "D-up-1-a",
+        "b": "D-up-1-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-up-2",
+        "a": "D-up-2-a",
+        "b": "D-up-2-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-up-3",
+        "a": "D-up-3-a",
+        "b": "D-up-3-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-up-4",
+        "a": "D-up-4-a",
+        "b": "D-up-4-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-up-5",
+        "a": "D-up-5-a",
+        "b": "D-up-5-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-up-6",
+        "a": "D-up-6-a",
+        "b": "D-up-6-b",
+        "network": "fabric",
+        "gbps": 400
+      },
+      {
+        "id": "D-core-1",
+        "a": "D-core-1-a",
+        "b": "D-core-1-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2
+      },
+      {
+        "id": "D-core-2",
+        "a": "D-core-2-a",
+        "b": "D-core-2-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2
+      },
+      {
+        "id": "P-core-3",
+        "a": "P-core-3-a",
+        "b": "P-core-3-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "P-core-4",
+        "a": "P-core-4-a",
+        "b": "P-core-4-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "P-core-5",
+        "a": "P-core-5-a",
+        "b": "P-core-5-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "P-core-6",
+        "a": "P-core-6-a",
+        "b": "P-core-6-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "D-core-3",
+        "a": "D-core-3-a",
+        "b": "D-core-3-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "D-core-4",
+        "a": "D-core-4-a",
+        "b": "D-core-4-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "D-core-5",
+        "a": "D-core-5-a",
+        "b": "D-core-5-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      },
+      {
+        "id": "D-core-6",
+        "a": "D-core-6-a",
+        "b": "D-core-6-b",
+        "network": "fabric",
+        "gbps": 400,
+        "lengthKm": 2,
+        "enabled": false
+      }
+    ],
+    "pools": [
+      {
+        "id": "P-pool",
+        "kind": "compute",
+        "members": [
+          "P-node-1",
+          "P-node-2",
+          "P-node-3",
+          "P-node-4",
+          "P-node-5",
+          "P-node-6"
+        ],
+        "clusters": [
+          "P"
+        ]
+      },
+      {
+        "id": "D-pool",
+        "kind": "compute",
+        "members": [
+          "D-node-1",
+          "D-node-2",
+          "D-node-3",
+          "D-node-4",
+          "D-node-5",
+          "D-node-6"
+        ],
+        "clusters": [
+          "D"
+        ]
+      }
+    ],
+    "batchRules": [
+      {
+        "id": "P-count",
+        "kind": "instance-count",
+        "group": "P-pool",
+        "name": "计算池 A 实例数",
+        "current": 3,
+        "cardsPerInstance": 16
+      },
+      {
+        "id": "D-count",
+        "kind": "instance-count",
+        "group": "D-pool",
+        "name": "计算池 B 实例数",
+        "current": 4,
+        "cardsPerInstance": 16
+      }
+    ]
+  },
+  "workload": {
+    "mode": "service",
+    "serviceLayout": "pd",
+    "seconds": 5,
+    "services": [
+      {
+        "domain": "P",
+        "model": "DeepSeek-V4-Pro",
+        "pipeline": {
+          "prefill": "P-count",
+          "decode": "D-count",
+          "networkId": "fabric"
+        },
+        "theory": true,
+        "rate": 12,
+        "input": 2048,
+        "output": 64,
+        "decodeSlots": 12,
+        "transferMs": 0,
+        "ttftLimit": 350,
+        "tpotLimit": 35
+      }
+    ],
+    "duration": 60,
+    "matrix": "",
+    "profiles": []
+  },
+  "limits": {
+    "util": 100,
+    "clusters": {}
+  },
+  "search": {
+    "objective": "resources",
+    "object": {}
+  }
+}

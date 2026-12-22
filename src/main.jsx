@@ -47,29 +47,11 @@ import {
   Zap,
 } from "lucide-react";
 import seed from "./demo.json";
-import {
-  capacity,
-  clone,
-  LIMITS,
-  NETWORK_DIMENSIONS,
-  activeDimensions,
-  faultKey,
-  faultTargets,
-  MAX_FAULT_TARGETS,
-  validateLimits,
-  targetUplinkCounts,
-  topology,
-  traffic,
-  validate,
-} from "./engine.js";
+import { clone, selectedDimensions, faultKey, MAX_FAULT_TARGETS, usesEvents, planningApi } from "./planning.js";
+import { useTopology } from "./use-topology.js";
 import { normalizeNetworkData, normalizeMatrix } from "./network-format.js";
-import {
-  PIPELINE_SERVICE_FIELDS,
-  SERVICE_FIELDS,
-  SERVICE_REQUEST_LIMIT,
-  prepareService,
-  serviceProfile,
-} from "./service.js";
+import { serviceProfile } from "./service.js";
+import { ServiceLoad } from "./service-editor.jsx";
 import {
   CROSS_CLUSTER_PRESET,
   crossClusterProject,
@@ -82,16 +64,43 @@ import {
   ObjectHeatmap,
   resourceUsageLabels,
 } from "./object-resources.jsx";
-import { inspectModel, applyObjectChanges, objectResourceUsage } from "./topology-model.js";
-import { readObjectWorkbook } from "./topology-io.js";
-import { migrateClos, newTopologyProject } from "./clos-template.js";
 import "./style.css";
+import "./workbench.css";
+import { labels as costLabels } from "./attribution.jsx";
+import { RequestTrace } from "./request-trace.jsx";
+import dualInput from "./dual-pool.json";
+import { CompareRuns } from "./experiments.jsx";
+import { normalizeBundle } from "./roofline.js";
+
+const templates = { "dual-pool": { name: "双计算池 · 参数面互联", input: dualInput } };
+// Only upgrade the original demo topology. Custom cables and fixed costs win.
+function upgradeCables(p) {
+  const m=p.config?.model, item=p.workload?.services?.[0];
+  if(p.id!=="dual-pool" || m?.links.length!==28 || !item?.theory || item.transferMs!==.02 ||
+     !dualInput.model.links.slice(0,28).every((l,i)=>m.links[i].id===l.id && m.links[i].lengthKm==null) ||
+     m.ports.length!==56) return;
+  const next=clone(m);
+  next.links.forEach((l,i)=>{if(dualInput.model.links[i].lengthKm)l.lengthKm=2;});
+  next.links.push(...clone(dualInput.model.links.slice(28)));
+  next.ports.push(...clone(dualInput.model.ports.slice(56)));
+  item.transferMs=0;
+  p.config={model:next};
+  p.analysis=undefined;
+}
+function fromTemplate(id) {
+  const { name, input } = templates[id];
+  const { model, ...settings } = clone(input);
+  return { id, name, ...settings, config:{model}, kind:"推理网络部署", stage:"design",
+    display:clone(DEFAULT_DISPLAY), history:[], plans:[],
+    description:"可编辑示例 · 两侧各 6 × 16 卡，Core 转发。硬件与负载为假设值，模型从后端算子库选择。" };
+}
 
 const MODULES = [
   ["projects", "项目中心", FolderKanban, "01"],
   ["resources", "资源与网络建模", Network, "02"],
   ["workload", "业务负载建模", Layers3, "03"],
   ["simulation", "评估工作台", Activity, "04"],
+  ["compare", "运行对比", ChartNoAxesCombined, "05"],
 ];
 const STORAGE = "cluster-network-demo-v2";
 const PROJECT_STAGES = [
@@ -118,7 +127,7 @@ const uuid = () =>
   globalThis.crypto?.randomUUID?.() ||
   Date.now().toString(36) + Math.random().toString(36).slice(2);
 const summary = (r) => {
-  const { links, series, ...rest } = r;
+  const { links, series, timeline, ...rest } = r;
   return rest;
 };
 const snapshot = (p, config = p.config) => ({
@@ -200,19 +209,14 @@ function restoreProject(p) {
       : {}),
   };
   if (restored.config.model) {
-    const upgraded = restoreCrossClusterResources(restored);
-    if (upgraded === restored || !validate(upgraded.config).length) return upgraded;
-    return restored;
+    upgradeCables(restored);
+    if(restored.analysis?.input?.workload?.mode==="service" &&
+       restored.analysis.input.workload.services?.some(s=>"goodputLimit" in s || "completionLimit" in s || "prefillRate" in s || (s.pipeline && !s.theory)))
+      restored.analysis=undefined;
+    normalizeBundle(restored.config.model,restored.workload);
+    return restoreCrossClusterResources(restored);
   }
-  try {
-    const existingErrors = validate(restored.config);
-    if (existingErrors.length) throw Error(existingErrors[0]);
-    const migrated = migrateClos(restored);
-    inspectModel(migrated.config.model);
-    return migrated;
-  } catch (error) {
-    return { ...restored, migrationIssue: error.message };
-  }
+  return restored;
 }
 function load() {
   try {
@@ -225,6 +229,8 @@ function load() {
       if (!projects.length) projects.push(restoreProject(clone(seed)));
       if (!projects.some((p) => p.id === CROSS_CLUSTER_PRESET))
         projects.push(crossClusterProject());
+      for (const id of Object.keys(templates))
+        if (!projects.some(p => p.id === id)) projects.push(fromTemplate(id));
       return {
         ...d,
         projects,
@@ -235,7 +241,7 @@ function load() {
       };
     }
   } catch {}
-  return { projects: [restoreProject(clone(seed)), crossClusterProject()], active: seed.id };
+  return { projects: [...Object.keys(templates).map(fromTemplate), restoreProject(clone(seed)), crossClusterProject()], active: "dual-pool" };
 }
 function download(filename, data, mime = "text/plain") {
   const url = URL.createObjectURL(
@@ -373,15 +379,31 @@ function Heading({ tag, title, description, actions }) {
   );
 }
 function Modal({ title, close, children, className = "" }) {
+  const root=useRef(null);
+  useEffect(()=>{
+    const previous=document.activeElement;
+    const overflow=document.body.style.overflow;
+    document.body.style.overflow="hidden";
+    root.current.querySelector("button")?.focus({preventScroll:true});
+    return ()=>{document.body.style.overflow=overflow;previous?.focus?.({preventScroll:true})};
+  },[]);
   useEffect(() => {
     const f = (e) => {
+      if([...document.querySelectorAll(".modal-scrim")].at(-1)!==root.current)return;
       if (e.key === "Escape") close();
+      if (e.key === "Tab") {
+        const inputs=[...root.current.querySelectorAll("button:enabled,input:enabled,select:enabled,summary,textarea:enabled,a[href]")].filter(x=>x.getClientRects().length);
+        if(document.activeElement===(e.shiftKey?inputs[0]:inputs.at(-1))){
+          e.preventDefault();
+          (e.shiftKey?inputs.at(-1):inputs[0])?.focus();
+        }
+      }
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
   }, [close]);
   return (
-    <div className="modal-scrim" onClick={close}>
+    <div ref={root} className="modal-scrim" onClick={close}>
       <section
         role="dialog"
         aria-modal="true"
@@ -408,7 +430,7 @@ function Timeline({ result, hot }) {
   const lines =
     mode === "util"
       ? hot.map((l, i) => ({
-          name: shortLink(l),
+          name: hot.filter(x => shortLink(x) === shortLink(l)).length > 1 ? l.id : shortLink(l),
           values: l.series,
           color: colors[i],
         }))
@@ -448,7 +470,7 @@ function Timeline({ result, hot }) {
   return (
     <Panel
       title="带宽与时延时序"
-      sub="按仿真时间观察热点链路、消息完成时延与积压"
+      sub={result.engine ? "50 ms 窗口均值，按单向带宽统计" : "按仿真时间观察热点链路、消息完成时延与积压"}
       action={
         <div className="segmented">
           {[
@@ -707,7 +729,7 @@ function Metrics({ result }) {
       result.util,
       "%",
       Activity,
-      "峰值 · 单向最大利用率",
+      result.engine ? "50 ms 窗口 · 单向峰值" : "峰值 · 单向最大利用率",
       result.checks.find((x) => x.key === "util").pass ? "blue" : "amber",
     ],
     [
@@ -715,7 +737,7 @@ function Metrics({ result }) {
       result.p99,
       "ms",
       Clock3,
-      "取各网络域中较大的 P99",
+      result.engine ? "含 KV 传输与固定开销" : "取各网络域中较大的 P99",
       result.checks.find((x) => x.key === "p99")?.pass === false
         ? "amber"
         : "blue",
@@ -725,7 +747,7 @@ function Metrics({ result }) {
       result.throughput,
       "GB/s",
       Zap,
-      "各网络域完成流量合计",
+      result.engine ? "完成交接的 KV / 运行时长" : "各网络域完成流量合计",
       "teal",
     ],
     [
@@ -826,8 +848,7 @@ function Diagnostics({ result, onPick, comparison }) {
                       : "未观测到持续资源竞争"}
                 </strong>
                 <p>
-                  网络 {format(result.networkPressure, 0)} · 存储{" "}
-                  {format(result.storagePressure, 0)} 消息·ms（可重叠）
+                  {result.engine ? "带宽共享导致的额外耗时合计 "+format(result.networkPressure,3)+" ms" : "网络 "+format(result.networkPressure,0)+" · 存储 "+format(result.storagePressure,0)+" 消息·ms（可重叠）"}
                 </p>
               </div>
             </div>
@@ -881,11 +902,10 @@ function Diagnostics({ result, onPick, comparison }) {
         </Panel>
       </div>
       <Panel
-        title="分域性能与约束校验"
-        sub="容量与存储画像独立配置，时延包含网络传输与存储服务"
+        title="约束校验"
         icon={ShieldCheck}
       >
-        <div className="domain-cards">
+        {!result.service?.profiles.every(p=>p.deployment) && <div className="domain-cards">
           {Object.entries(dom).map(([name, d]) => (
             <div key={name}>
               <Badge>{names.domain(name)}</Badge>
@@ -906,7 +926,7 @@ function Diagnostics({ result, onPick, comparison }) {
               </span>
             </div>
           ))}
-        </div>
+        </div>}
         <div className="table-wrap">
           <table>
             <thead>
@@ -951,13 +971,8 @@ const faultStatus = {
 function FaultPicker({ config, selected, onChange, close }) {
   const [filter, setFilter] = useState("");
   const [type, setType] = useState("all");
-  const options = useMemo(() => {
-    try {
-      return validate(config).length ? [] : faultTargets(config);
-    } catch {
-      return [];
-    }
-  }, [config]);
+  const scene = useTopology(config);
+  const options = scene.data?.faultTargets ?? [];
   const keys = new Set(selected.map(faultKey));
   const available = new Set(options.map(faultKey));
   const matches = options.filter((option) =>
@@ -969,6 +984,8 @@ function FaultPicker({ config, selected, onChange, close }) {
   return (
     <Modal title="故障校核" className="fault-modal" close={close}>
       <div className="modal-body fault-picker">
+        {scene.error && <p role="alert">{scene.error}</p>}
+        {scene.loading && <p>正在加载故障对象…</p>}
         <p>选择要逐项校核的交换机或链路，最多 {MAX_FAULT_TARGETS} 项。</p>
         <label className="search-box">
           <Search size={15} />
@@ -1088,6 +1105,7 @@ function FaultResults({ results, normal }) {
               </th>
               <th>吞吐</th>
               <th>无路径消息</th>
+              {!!normal?.coreRatios?.length && <th>故障后 Core 收敛比</th>}
               <th>校核</th>
             </tr>
           </thead>
@@ -1108,7 +1126,8 @@ function FaultResults({ results, normal }) {
                     normal?.service ? "请求/s" : "GB/s",
                   )}
                 </td>
-                <td>{summary ? format(summary.dropped, 0) : "—"}</td>
+                <td>{summary ? format(summary.dropped+(summary.collectiveFailures??0), 0) : "—"}</td>
+                {!!normal?.coreRatios?.length && <td>{summary?.coreRatios?.map(r=>r.id+" "+(r.ratio?r.ratio+":1":"不可达")).join(" · ")||"—"}</td>}
                 <td>
                   <Status pass={status === "passed"}>
                     {faultStatus[status]}
@@ -1164,7 +1183,7 @@ function SimPage({
   };
   const selected = selectedPlan;
   const config = selected?.input.config ?? project.config;
-  const dimensions = activeDimensions(project.config, project.search);
+  const dimensions = selectedDimensions(project.search);
   const searching = !selected && dimensions.length > 0;
   const runLabel = searching ? "运行寻优" : "运行评估";
   const stale =
@@ -1188,7 +1207,7 @@ function SimPage({
         tag="04 / EVALUATION"
         title="评估工作台"
         description="校核业务负载下的组网性能，比较满足约束的候选配置。"
-        actions={<Btn icon={History} onClick={openHistory}>历史任务</Btn>}
+        actions={<><Btn icon={ChartNoAxesCombined} onClick={()=>changePage("compare")}>运行对比</Btn><Btn icon={History} onClick={openHistory}>历史任务</Btn></>}
       />
       {faultPickerOpen && (
         <FaultPicker
@@ -1317,6 +1336,7 @@ function SimPage({
               {data.service && (
                 <ServiceMetrics service={data.service} names={names} />
               )}
+              {data.timeline && <RequestTrace Modal={Modal} key={result.id || result.time} result={data} onPick={setDetails}/>}
               <Metrics result={data} />
               <FaultResults results={result.faultResults} normal={data} />
               {result.partial ? (
@@ -1390,7 +1410,7 @@ function SimPage({
                   {details.aPort} ↔ {details.bPort}　
                 </>
               )}
-              容量 {format(details.gbps)} Gbps　峰值利用率 {details.peak}
+              线长 {details.lengthKm??0} km　单向传播 {format(details.propagationUs,4)} μs　容量 {format(details.gbps)} Gbps　峰值利用率 {details.peak}
               %　最大经由待传量 {format(details.queue)} MB
             </p>
             <h4>经过链路的流量组成</h4>
@@ -1425,116 +1445,35 @@ function SimPage({
 
 function ProjectPage({ projects, active, open, create, duplicate }) {
   const [query, setQuery] = useState("");
+  const [filter,setFilter] = useState("");
   const keyword = query.trim().toLowerCase();
-  const matching = projects.filter((p) =>
-    [p.name, p.kind, p.description, projectStage(p.stage)[1]].some((value) =>
-      value?.toLowerCase().includes(keyword),
-    ),
-  );
-  return (
-    <>
-      <Heading
-        tag="01 / PROJECTS"
-        title="项目中心"
-        description="从业务机会、方案设计、网络建设到持续运营，按主要决策阶段管理仿真项目。"
-        actions={
-          <Btn primary icon={Plus} onClick={() => create()}>
-            新建项目
-          </Btn>
-        }
-      />
-      <Panel
-        title="项目阶段"
-        sub={keyword ? `找到 ${matching.length} 个项目` : `共 ${projects.length} 个项目`}
-        action={
-          <label className="search-box">
-            <Search size={16} />
-            <input
-              aria-label="搜索项目、场景或阶段"
-              placeholder="搜索项目、场景或阶段"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
-        }
-      >
-        <div className="project-stage-grid">
-          {PROJECT_STAGES.map(([id, title, description, Icon], index) => {
-            const stageProjects = matching.filter((p) => p.stage === id);
-            return (
-              <section
-                className={`project-stage project-stage--${id}`}
-                key={id}
-                aria-labelledby={`stage-${id}`}
-              >
-                <header className="project-stage-header">
-                  <div className="project-stage-step">
-                    <span>阶段 {String(index + 1).padStart(2, "0")}</span>
-                    <Icon size={19} aria-hidden="true" />
-                  </div>
-                  <h3 id={`stage-${id}`}>{title}</h3>
-                  <p>{description}</p>
-                </header>
-                <div className="project-stage-actions">
-                  <span>{stageProjects.length} 个项目</span>
-                  <Btn icon={Plus} onClick={() => create(id)}>新建项目</Btn>
-                </div>
-                {stageProjects.length ? (
-                  <div className="project-grid">
-                    {stageProjects.map((p) => (
-                      <article
-                        className={"project-card " + (p.id === active ? "current" : "")}
-                        key={p.id}
-                      >
-                        <div className="project-card-top">
-                          <div className="module-icon">
-                            <Database size={21} />
-                          </div>
-                          {p.id === active ? (
-                            <Badge>当前项目</Badge>
-                          ) : (
-                            <Badge tone="gray">{p.kind}</Badge>
-                          )}
-                        </div>
-                        <h4>{p.name}</h4>
-                        <p>{p.description || p.kind}</p>
-                        <div className="project-stats">
-                          <span>
-                            <Network size={15} />{" "}
-                            {p.config.model
-                              ? p.config.model.clusters.length + " 个集群"
-                              : p.config.spines * 2 + " 台 Spine"}
-                          </span>
-                          <span>
-                            <History size={15} /> {p.history.length} 次仿真
-                          </span>
-                          <span>
-                            <GitFork size={15} /> {p.plans.length} 个方案
-                          </span>
-                        </div>
-                        <div className="project-card-footer">
-                          <button className="text-button" onClick={() => open(p.id)}>
-                            打开工作台 <ArrowRight size={15} />
-                          </button>
-                          <Btn icon={Copy} onClick={() => duplicate(p)}>
-                            复制
-                          </Btn>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="project-stage-empty">
-                    {keyword ? "此阶段没有匹配的项目。" : "此阶段暂无项目。"}
-                  </p>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      </Panel>
-    </>
-  );
+  const matching = projects.filter(p=>(!filter || p.stage===filter) &&
+    [p.name, p.kind, p.description, projectStage(p.stage)[1]].some(v=>v?.toLowerCase().includes(keyword)));
+  return <>
+    <Heading title="项目中心" description="管理组网方案、负载配置和运行记录。"
+      actions={<Btn primary icon={Plus} onClick={()=>create(filter || undefined)}>新建项目</Btn>}/>
+    <section className="panel project-list">
+      <div className="project-filters">
+        <div className="segmented">{[["","全部项目"],...PROJECT_STAGES].map(([key,title])=>
+          <button key={key} aria-pressed={filter===key} className={filter===key?"selected":""}
+            onClick={()=>setFilter(key)}>{title}</button>)}</div>
+        <label className="search-box"><Search size={16}/><input aria-label="搜索项目" value={query}
+          placeholder="搜索项目" onChange={e=>setQuery(e.target.value)}/></label>
+      </div>
+      <div className="table-wrap"><table><thead><tr>
+        <th>项目名称</th><th>阶段</th><th>集群</th><th>运行记录</th><th>方案</th><th>操作</th>
+      </tr></thead><tbody>{matching.map(p=><tr className="project-card" key={p.id}>
+        <td><button className="project-name" onClick={()=>open(p.id,"resources")}>{p.name}</button>
+          {p.id===active && <Badge tone="gray">当前</Badge>}
+          <p>{p.description||p.kind}</p></td>
+        <td>{projectStage(p.stage)[1]}</td><td>{p.config.model?.clusters.length ?? 2}</td>
+        <td>{p.history.length}</td><td>{p.plans.length}</td>
+        <td><div className="actions"><Btn onClick={()=>duplicate(p)}>复制</Btn>
+          <button className="text-button" onClick={()=>open(p.id)}>打开工作台 <ArrowRight size={14}/></button></div></td>
+      </tr>)}</tbody></table></div>
+      {!matching.length && <div className="panel-body">没有匹配的项目。</div>}
+    </section>
+  </>;
 }
 const profileFields = [
   ["model", "业务 / 模型", "text"],
@@ -1547,181 +1486,6 @@ const profileFields = [
   ["loadShare", "启动阶段模型加载", "number", "%"],
   ["readShare", "常规读取占比", "number", "%"],
 ];
-const DEPLOYMENT_MODELS = ["DeepSeek-V3", "DeepSeek-V4", "Qwen3"];
-function ModelPicker({ value, onChange }) {
-  const [custom, setCustom] = useState(false);
-  const options = [
-    ...new Set([...DEPLOYMENT_MODELS, ...(value ? [value] : [])]),
-  ].map((model) => [model, model]);
-  return (
-    <div className="model-picker">
-      <Select
-        label="部署模型"
-        value={custom ? "" : value}
-        options={[...options, ["", "自定义模型…"]]}
-        onChange={(model) => {
-          setCustom(!model);
-          if (model) onChange(model);
-        }}
-      />
-      {(custom || !value) && (
-        <Field
-          label="自定义模型名称"
-          type="text"
-          value={value}
-          onChange={onChange}
-        />
-      )}
-    </div>
-  );
-}
-
-function ServiceLoad({ workload, update, names, topologyModel }) {
-  const services = workload.services ?? [];
-  const totalRate = services.reduce(
-    (total, { rate }) => Number.isInteger(rate) && rate > 0 ? total + rate : NaN,
-    0,
-  );
-  const expectedRequests = Number.isInteger(workload.seconds) && workload.seconds > 0
-    ? totalRate * workload.seconds
-    : NaN;
-  const hasPipeline = services.some(({ pipeline }) => pipeline);
-  const deployments = (topologyModel?.batchRules ?? [])
-    .filter(({ kind }) => kind === "instance-count");
-  const deploymentOptions = deployments.map(({ id, name, group }) => {
-    const cluster = topologyModel.pools?.find((pool) => pool.id === group)?.clusters[0]
-      ?? topologyModel.devices.find((device) => device.group === group)?.cluster;
-    return [id, cluster ? names.domain(cluster) : name];
-  });
-  const change = (index, patch) =>
-    update({
-      services: services.map((item, i) =>
-        i === index ? { ...item, ...patch } : item,
-      ),
-    });
-  const field = (definition, item, index) => {
-    const [key, label, suffix, min, max, step] = definition;
-    return (
-      <Field
-        key={key}
-        label={label}
-        suffix={suffix}
-        min={min}
-        max={max}
-        step={step}
-        value={item[key]}
-        onChange={(value) => change(index, { [key]: value })}
-      />
-    );
-  };
-  return (
-    <>
-      <div className="form-top">
-        <Field
-          label="请求投放时长"
-          suffix="秒"
-          min={2}
-          max={30}
-          value={workload.seconds}
-          onChange={(seconds) => update({ seconds })}
-        />
-        <div>
-          <output aria-live="polite">
-            {Number.isFinite(expectedRequests)
-              ? `预计投放 ${format(expectedRequests, 0)} 个请求（${format(totalRate, 0)} 请求/秒 × ${workload.seconds} 秒）`
-              : "预计投放 — 个请求"}
-            {expectedRequests > SERVICE_REQUEST_LIMIT &&
-              ` · 超出单次评估上限 ${format(SERVICE_REQUEST_LIMIT, 0)} 个请求`}
-          </output>
-          <div className="muted">投放结束后，在途请求最多再运行 5 秒。</div>
-        </div>
-      </div>
-      <div className={hasPipeline ? "form-grid" : "form-grid two"}>
-        {services.map((item, index) => (
-          <section className="inner-card" key={index}>
-            <div className="inner-head">
-              <Badge>
-                {item.pipeline ? "PD 分离推理服务" : `${names.domain(item.domain)} · 服务 ${index + 1}`}
-              </Badge>
-              {!hasPipeline && (
-                <button
-                  className="icon-btn"
-                  aria-label="移除推理服务"
-                  disabled={services.length === 1}
-                  onClick={() =>
-                    update({ services: services.filter((_, i) => i !== index) })
-                  }
-                >
-                  <X size={16} />
-                </button>
-              )}
-            </div>
-            <div className={"form-grid " + (item.pipeline ? "two" : "three")}>
-              {!item.pipeline && (
-                <Select
-                  label="网络域"
-                  value={item.domain}
-                  options={Object.entries(names.display.domains)}
-                  onChange={(domain) => change(index, { domain })}
-                />
-              )}
-              <ModelPicker
-                value={item.model}
-                onChange={(model) => change(index, { model })}
-              />
-              {field(SERVICE_FIELDS[0], item, index)}
-              {item.pipeline &&
-                [["prefill", "Prefill 资源池"], ["decode", "Decode 资源池"]].map(
-                  ([key, label]) => (
-                    <Select
-                      key={key}
-                      label={label}
-                      value={item.pipeline[key]}
-                      options={[
-                        ["", "选择实例配置"],
-                        ...deploymentOptions.filter(
-                          ([id]) => id !== item.pipeline[key === "prefill" ? "decode" : "prefill"],
-                        ),
-                      ]}
-                      onChange={(value) =>
-                        change(index, { pipeline: { ...item.pipeline, [key]: value } })
-                      }
-                    />
-                  ),
-                )}
-            </div>
-            <details className="service-details">
-              <summary>{item.pipeline ? "实例性能、KV 传输和服务目标" : "固定部署、存储依赖和服务目标"}</summary>
-              <div className="form-grid three">
-                {(item.pipeline ? PIPELINE_SERVICE_FIELDS : SERVICE_FIELDS)
-                  .slice(1)
-                  .map((def) => field(def, item, index))}
-              </div>
-              {item.pipeline && <p className="muted">按拓扑配置固定每实例卡数，按节点顺序部署。请求轮转分配，Decode 按显存和活跃请求上限准入。</p>}
-            </details>
-          </section>
-        ))}
-      </div>
-      {!hasPipeline && <div className="form-top">
-        <Btn
-          icon={Plus}
-          disabled={services.length >= 8}
-          onClick={() =>
-            update({
-              services: [
-                ...services,
-                serviceProfile(Object.keys(names.display.domains).at(-1)),
-              ],
-            })
-          }
-        >
-          添加推理服务
-        </Btn>
-      </div>}
-    </>
-  );
-}
-
 function deploymentLabel({ prefill, decode }) {
   return `P:D ${prefill.instances}:${decode.instances} · P ${prefill.cards} 卡 / D ${decode.cards} 卡`;
 }
@@ -1756,7 +1520,11 @@ function ServiceMetrics({ service, names }) {
             {service.profiles.map((row, index) => (
               <tr key={index}>
                 <td>
-                  {row.deployment ? <Badge>{deploymentLabel(row.deployment)}</Badge> : <Badge>{names.domain(row.domain)}</Badge>} {row.model}
+                  {service.profiles.length>1 && <strong>S{index+1}　</strong>}{row.deployment ? <Badge>{deploymentLabel(row.deployment)}</Badge> : <Badge>{names.domain(row.domain)}</Badge>} {row.model}
+                  {row.roofline && <div className="muted">
+                    {row.roofline.precision??"W8A8"} · KV {format(row.roofline.kvBytes / 2**20,2)} MiB/请求
+                    · Decode 上限 {[...new Set(row.activeLimits??[row.roofline.decodeMs.length])].join(" / ")} 序列
+                  </div>}
                   {row.slotUtil && (
                     <div className="muted">
                       槽位占用率 P {format(row.slotUtil.prefill)}% / D {format(row.slotUtil.decode)}%
@@ -1790,64 +1558,53 @@ function ServiceMetrics({ service, names }) {
 
 function WorkloadPage({ project, patch, notify }) {
   const names = useProjectNames();
-  const { workload: w, limits } = project;
+  const { workload: w } = project;
   const [matrix, setMatrix] = useState(null);
   const [error, setError] = useState("");
+  const pending = useRef(null);
+  useEffect(() => () => pending.current?.abort(), []);
   const update = (change) => {
+    pending.current?.abort();
     patch({ workload: { ...w, ...change } });
     setMatrix(null);
     setError("");
   };
-  const preview = () => {
+  async function checkLoad(preview) {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     try {
-      const errors = validate(project.config);
-      if (errors.length) throw Error(errors[0]);
-      setMatrix(
-        traffic(w, topology(project.config), project.config.distribution),
-      );
+      const data = await planningApi("validate",snapshot(project),{signal:controller.signal});
+      if (controller.signal.aborted) return;
+      if (preview) setMatrix(data.flows);
+      else notify("业务负载与约束已校验");
       setError("");
     } catch (e) {
+      if (controller.signal.aborted) return;
       setError(e.message);
       setMatrix(null);
+      if (!preview) notify(e.message, "error");
     }
-  };
+  }
   return (
     <>
       <Heading
         tag="03 / TRAFFIC MODEL"
         title="业务负载建模"
-        description="录入固定推理部署和基本请求量。也可以选择端点通信模式做网络诊断。"
+        description="配置请求、部署和服务目标。修改自动保存在当前项目。"
         actions={
           <Btn
             primary
             icon={Check}
-            onClick={() => {
-              try {
-                const errors = validate(project.config);
-                if (errors.length) throw Error(errors[0]);
-                const evaluate =
-                  w.mode === "service" ? prepareService : traffic;
-                evaluate(
-                  w,
-                  topology(project.config),
-                  project.config.distribution,
-                );
-                validateLimits(project.config, limits);
-                setError("");
-                notify("业务负载与约束已校验");
-              } catch (e) {
-                setError(e.message);
-                notify(e.message, "error");
-              }
-            }}
+            onClick={() => checkLoad(false)}
           >
-            保存负载
+            校验负载
           </Btn>
         }
       />
       <Panel
         title="负载配置"
-        sub="推理服务用于规划评估，通信画像和矩阵可用于链路诊断。"
+
         action={
           <div className="segmented">
             {[
@@ -1882,7 +1639,7 @@ function WorkloadPage({ project, patch, notify }) {
       >
         <div className="panel-body">
           {w.mode === "service" ? (
-            <ServiceLoad workload={w} update={update} names={names} topologyModel={project.config.model} />
+            <ServiceLoad Field={Field} Select={Select} workload={w} update={update} names={names} topologyModel={project.config.model} />
           ) : (
             <>
               <div className="form-top">
@@ -1894,7 +1651,7 @@ function WorkloadPage({ project, patch, notify }) {
                   max={400}
                   onChange={(duration) => update({ duration })}
                 />
-                <Btn icon={Braces} onClick={preview}>
+                <Btn icon={Braces} onClick={() => checkLoad(true)}>
                   生成通信预览
                 </Btn>
               </div>
@@ -2100,87 +1857,11 @@ function WorkloadPage({ project, patch, notify }) {
           )}
         </div>
       </Panel>
-      <Panel
-        title="性能目标与可靠性约束"
-        sub={
-          w.mode === "service"
-            ? "推理目标按各服务校验，此处配置物理容量与可靠性约束。"
-            : "容量、有效吞吐及 IOPS 按域校验。时延取两域的最大 P99。"
-        }
-      >
-        <div className="panel-body">
-          <div className="form-grid four">
-            {project.config.model ? (
-              <>
-                <Field
-                  label="最大链路利用率"
-                  suffix="%"
-                  value={limits.util ?? 100}
-                  min={0}
-                  max={100}
-                  onChange={(util) => patch({ limits: { ...limits, util } })}
-                />
-                {Object.entries(names.display.domains).flatMap(([id, title]) =>
-                  [
-                    ["pb", "容量", "PB"],
-                    ["gbps", "有效吞吐", "GB/s"],
-                    ["iops", "完成 IOPS", "IOPS"],
-                  ].map(([key, label, unit]) => (
-                    <Field
-                      key={id + key}
-                      label={title + " " + label}
-                      suffix={unit}
-                      value={limits.clusters?.[id]?.[key]}
-                      min={0}
-                      step={0.1}
-                      onChange={(value) =>
-                        patch({
-                          limits: {
-                            ...limits,
-                            clusters: {
-                              ...limits.clusters,
-                              [id]: {
-                                ...limits.clusters?.[id],
-                                [key]: value === "" ? undefined : value,
-                              },
-                            },
-                          },
-                        })
-                      }
-                    />
-                  )),
-                )}
-              </>
-            ) : (
-              LIMITS.filter(
-                ([key]) =>
-                  w.mode !== "service" || key.endsWith("PB") || key === "util",
-              ).map(([key, label, suffix]) => (
-                <Field
-                  key={key}
-                  label={names.label(label)}
-                  suffix={suffix}
-                  value={limits[key]}
-                  min={0}
-                  step={0.1}
-                  onChange={(value) =>
-                    patch({ limits: { ...limits, [key]: value } })
-                  }
-                />
-              ))
-            )}
-          </div>
-        </div>
-      </Panel>
     </>
   );
 }
-function uplinkCountLabel(config) {
-  const counts = targetUplinkCounts(config);
-  return counts.length > 1
-    ? counts[0] + "–" + counts.at(-1)
-    : String(counts[0] ?? 0);
-}
+// Old saved plans contain the configured count per leaf.
+const uplinkCountLabel = config => String(config.uplinks ?? "—");
 
 function TopologyView({ graph, capacities, domain, setDomain, onSelect }) {
   const names = useProjectNames();
@@ -2381,37 +2062,67 @@ function TopologyView({ graph, capacities, domain, setDomain, onSelect }) {
     </div>
   );
 }
+function NetworkLimits({project,patch}) {
+  const {workload,limits,config:{model}}=project;
+  const pd=usesEvents(workload);
+  const networks=model.networks??[];
+  const changeLimit=values=>patch({limits:{...limits,...values},analysis:undefined});
+  return <div className="network-limits">
+    <b>网络约束</b>
+    <Field label="最大链路利用率" suffix="%" value={limits.util??100} min={0} max={100} step={0.1}
+      onChange={util=>changeLimit({util})}/>
+    {pd && workload.services.map((s,i)=>{
+      const network=s.pipeline?.networkId||"";
+      const stale=network && !networks.some(x=>x.id===network);
+      return networks.length>1 || stale ? <Select key={i}
+        label={(workload.services.length>1?"S"+(i+1)+" · "+s.model+" · ":"")+"KV 与集合通信使用的物理网络"}
+        value={network} options={[[ "", "自动 · 最少跳数" ],...(stale?[[network,"原网络已移除"]]:[]),
+          ...networks.map(n=>[n.id,n.name])]}
+        onChange={networkId=>patch({analysis:undefined,workload:{...workload,
+          services:workload.services.map((row,j)=>j===i?{...row,pipeline:{...row.pipeline,networkId}}:row)}})}/> : null;
+    })}
+    {!pd && <details><summary>网络时延与分集群约束</summary>
+      <Field label="最大 P99 消息时延" suffix="ms" min={0} step={0.1} value={limits.p99}
+        onChange={p99=>changeLimit({p99:p99===""?undefined:p99})}/>
+      {model.clusters.map(({id,name})=><div key={id}><h4>{name}</h4>
+        <div className="form-grid three">{[["pb","容量","PB"],["gbps","有效吞吐","GB/s"],["iops","完成 IOPS","IOPS"]].map(([key,label,suffix])=>
+          <Field key={key} label={label} suffix={suffix} min={0} step={0.1} value={limits.clusters?.[id]?.[key]}
+            onChange={v=>changeLimit({clusters:{...limits.clusters,[id]:{...limits.clusters?.[id],[key]:v===""?undefined:v}}})}/>
+        )}</div></div>)}
+    </details>}
+  </div>;
+}
+
 function ResourcesPage({ project, patch, notify, evaluate }) {
   const [fileBusy, setFileBusy] = useState(false);
   const config = project.config;
-  const graph = useMemo(() => {
-    if (!config.model || validate(config).length) return null;
-    return topology(config);
-  }, [config]);
+  const scene = useTopology(config.model ? config : null);
+  const graph = scene.data?.graph;
+  const saving = useRef(false);
 
-  function adopt(model, bundle = {}) {
-    inspectModel(model);
-    const next = { model };
-    const topologyGraph = topology(next);
+  async function adopt(model, bundle = {}, changes = []) {
+    if (saving.current) throw Error("正在保存上一次修改，请稍后重试");
+    saving.current = true;
+    try {
+      await applyModel(model, bundle, changes);
+    } finally {
+      saving.current = false;
+    }
+  }
+
+  async function applyModel(model, bundle, changes) {
     const hasLoad =
       project.workload.services?.length ||
       project.workload.profiles?.length ||
       project.workload.matrix?.includes("\n");
     const current = project.config.model && hasLoad ? project.workload : null;
-    const defaultServices = Object.entries(topologyGraph.planes)
-      .filter(([, endpoints]) => endpoints.C.length)
-      .map(([domain, endpoints]) => ({
-        ...serviceProfile(domain),
-        instances: Math.min(
-          8,
-          endpoints.C.reduce(
-            (count, id) => count + topologyGraph.endpoints[id].nodes,
-            0,
-          ),
-        ),
-      }));
+    const limits = bundle.limits ?? (current ? project.limits : { util: 100 });
+    const settings = bundle.search ?? (project.config.model ? project.search : {object:{}});
+    const data = await planningApi("topology", {config:{model},changes,limits,search:planningSearch(settings)});
+    const next = data.config;
+    const defaultServices = data.defaults;
     const workload = bundle.workload ??
-      current ?? {
+      (current && clone(current)) ?? {
         mode: "service",
         duration: 60,
         seconds: 5,
@@ -2419,10 +2130,9 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
         profiles: [],
         matrix: "时间ms,源端点,目的端点,消息MB,并发,类型,集群",
       };
-    const limits = bundle.limits ?? (current ? project.limits : { util: 100 });
-    const search = planningSearch(bundle.search ??
-      (project.config.model ? project.search : { object: {} }));
-    validateLimits(next, limits);
+    normalizeBundle(next.model,workload);
+    const search = data.search;
+    scene.accept(data);
     patch({
       config: next,
       workload,
@@ -2434,13 +2144,11 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
     notify("对象拓扑已校验并保存");
   }
 
-  function adoptLegacy(raw) {
+  async function adoptLegacy(raw) {
     const normalized = normalizeNetworkData(raw);
     const values = normalized.config ?? normalized;
     if (!values || typeof values !== "object")
       throw Error("缺少旧版 Clos 资源配置");
-    const issues = validate(values);
-    if (issues.length) throw Error("旧版 Clos 配置需要完整参数：" + issues[0]);
     const oldWorkload = normalized.workload ?? {
       mode: "service",
       seconds: 5,
@@ -2452,7 +2160,7 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
         instances: 1,
       })),
     };
-    const converted = migrateClos({
+    const converted = await planningApi("migrate",{
       config: values,
       display: normalized.display ?? DEFAULT_DISPLAY,
       workload: oldWorkload,
@@ -2468,7 +2176,7 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
         },
       },
     });
-    adopt(converted.config.model, converted);
+    await adopt(converted.config.model, converted);
   }
 
   async function importFile(event) {
@@ -2480,47 +2188,22 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
       if (/\.xlsx?$/i.test(file.name)) {
         const xlsx = await import("xlsx");
         const book = xlsx.read(await file.arrayBuffer(), { type: "array" });
-        if (
-          book.Sheets.Clusters ||
-          book.Sheets.Models ||
-          book.Sheets.Devices ||
-          book.Sheets.Ports
-        ) {
-          adopt(readObjectWorkbook(xlsx, book));
-        } else {
-          const rows = xlsx.utils.sheet_to_json(
-            book.Sheets[book.SheetNames[0]],
-            { header: 1, blankrows: false },
-          );
-          const old = Object.fromEntries(
-            rows
-              .filter(
-                (row) => row.length >= 2 && !["字段", "key"].includes(row[0]),
-              )
-              .map(([key, value]) => [String(key).trim(), value]),
-          );
-          if (book.Sheets.Links)
-            old.connections = xlsx.utils.sheet_to_json(book.Sheets.Links);
-          if (book.Sheets.Attachments)
-            old.attachments = xlsx.utils.sheet_to_json(book.Sheets.Attachments);
-          const display = book.Sheets.Display
-            ? Object.fromEntries(
-                xlsx.utils
-                  .sheet_to_json(book.Sheets.Display)
-                  .map(({ key, value }) => [key, value]),
-              )
-            : {};
-          const { assigned, ...domains } = display;
-          adoptLegacy({ config: old, display: { domains, assigned } });
-        }
+        const sheets = Object.fromEntries(book.SheetNames.map(name =>
+          [name, xlsx.utils.sheet_to_json(book.Sheets[name])]));
+        const firstRows = xlsx.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {
+          header: 1, blankrows: false,
+        });
+        const parsed = await planningApi("workbook",{sheets,firstRows});
+        if (parsed.config.model) await adopt(parsed.config.model);
+        else await adoptLegacy(parsed);
       } else {
         const raw = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
         const explicit =
           raw.model ??
           raw.config?.model ??
           (raw.version && raw.devices ? raw : null);
-        if (explicit) adopt(explicit, raw);
-        else adoptLegacy(raw);
+        if (explicit) await adopt(explicit, raw);
+        else await adoptLegacy(raw);
       }
     } catch (error) {
       notify("导入失败：" + error.message, "error");
@@ -2531,8 +2214,10 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
   if (graph)
     return (
       <ObjectResources
+        constraints={<NetworkLimits project={project} patch={patch}/>}
         project={project}
         graph={graph}
+        scene={scene.data}
         adopt={adopt}
         patch={patch}
         notify={notify}
@@ -2544,8 +2229,8 @@ function ResourcesPage({ project, patch, notify, evaluate }) {
     );
   return (
     <Panel
-      title="拓扑待导入"
-      sub={project.migrationIssue ?? "请导入有效的设备、端口及链路配置。"}
+      title={scene.loading ? "正在加载拓扑…" : "拓扑待导入"}
+      sub={scene.error ?? project.migrationIssue ?? "请导入有效的设备、端口及链路配置。"}
     >
       <div className="panel-body actions">
         <label className="btn">
@@ -2590,9 +2275,13 @@ const objectiveNames = {
   throughput: "最大化有效吞吐",
   margin: "最大化 SLO 余量",
 };
-const plannedConfig = (row, analysis) =>
-  row.config ?? applyObjectChanges(analysis.input.config, row.changes);
+const candidateInput = (row, analysis) => ({
+  config: row.config ?? analysis.input.config,
+  changes: row.config ? [] : row.changes?.map(({collection,id,field,value})=>({collection,id,field,value})),
+});
 const objectChangeValue = (field, value) =>
+  field==="ratio" ? (value==null?"分侧配置":value+":1") :
+  field==="lengthKm" ? value+" km" :
   field === "current"
     ? String(value)
     : field === "gbps"
@@ -2629,12 +2318,12 @@ function EvaluationPlans({
       !same(faultsOf(analysis.input), selectedFaults));
   const rec = data?.rows.find((r) => r.id === data.recommended);
   const objectMode = Boolean((analysis?.input.config ?? project.config).model);
-  const pickedConfig =
-    picked && analysis ? plannedConfig(picked, analysis) : null;
+  const candidate = picked?.legal && analysis ? candidateInput(picked, analysis) : null;
+  const preview = useTopology(candidate?.config, undefined, candidate?.changes);
   const baseConfig = analysis?.input.config ?? project.config;
-  const usageOf = (config) => objectResourceUsage(topology(config));
+  const original = useTopology(data && (!data.baseResources || !objectMode) ? baseConfig : null);
   const usageText = (usage) => resourceUsageLabels(usage).join(" · ") || "—";
-  const baseUsage = useMemo(() => usageOf(baseConfig), [baseConfig]);
+  const baseUsage = data?.baseResources ?? original.data?.resources;
   const historyBaseline = project.history.find(
     (h) =>
       !h.plan &&
@@ -2666,27 +2355,12 @@ function EvaluationPlans({
     result
       ? format(serviceMode ? result.service?.p99 : result.p99, 2) + " ms"
       : "—";
-  const rows = data
-    ? [...data.rows]
-        .filter(
-          (r) =>
-            filter === "全部候选" ||
-            (filter === "可行方案" && r.pass) ||
-            (filter === "Pareto 方案" && r.pareto),
-        )
-        .sort(
-          (a, b) =>
-            (a.id === data.recommended
-              ? -1
-              : b.id === data.recommended
-                ? 1
-                : 0) ||
-            Number(!!b.pass) - Number(!!a.pass) ||
-            (b.margin ?? 0) - (a.margin ?? 0),
-        )
-    : [];
-  function exportPlan(p) {
-    const graph = topology(p.config);
+  const candidates = new Map(data?.rows.map(row=>[row.id,row]));
+  const ordered = data?.order?.map(id=>candidates.get(id)) ?? data?.rows ?? [];
+  const rows = ordered.filter(r =>
+    filter === "全部候选" || (filter === "可行方案" && r.pass) || (filter === "Pareto 方案" && r.pareto));
+  async function exportPlan(p) {
+    const {graph,resources} = await planningApi("topology",{config:p.config});
     const recent = project.history.find(
       (h) => !h.fault && h.plan === p.id && same(h.input, p.input),
     );
@@ -2738,8 +2412,13 @@ function EvaluationPlans({
       "",
       "## 资源占用",
       "",
-      ...resourceUsageLabels(objectResourceUsage(graph), true).map((label) => "- " + label),
+      ...resourceUsageLabels(resources, true).map((label) => "- " + label),
       "",
+      ...(measured.coreRatios??[]).map(r=>"- "+r.id+" 下联 / Core 上联 "+r.down+" / "+r.up+" Gbps，"+(r.ratio?r.ratio+":1":"无可用上联")),
+      ...["ttft","tpot","e2e"].flatMap(k=>{
+        const a=measured.attribution?.[k];
+        return a?["- P99 "+k.toUpperCase()+" "+format(a.total,4)+" ms，最大耗时项 "+costLabels[a.largest]+" "+format(a.parts[a.largest],4)+" ms"]:[];
+      }),
       "## 性能检查",
       "",
       ...measured.checks.map(
@@ -2767,6 +2446,7 @@ function EvaluationPlans({
                 " · " +
                 faultStatus[status] +
                 (reason ? " · " + reason : ""),
+              ...(summary?.coreRatios??[]).map(r=>"  - "+r.id+" "+(r.ratio?r.ratio+":1":"不可达")+"，下联 / 上联 "+r.down+" / "+r.up+" Gbps"),
               ...(summary?.checks.map(
                 (check) =>
                   "  - " +
@@ -2818,7 +2498,7 @@ function EvaluationPlans({
             l.ports +
             " 端口，" +
             l.gbps +
-            " Gbps",
+            " Gbps，"+(l.lengthKm??0)+" km，"+(l.down?"停用":"启用"),
         ),
     ].join("\n");
     download(p.name + "-评估报告.md", report);
@@ -2856,7 +2536,7 @@ function EvaluationPlans({
                 <div className="recommend">
                   <div>
                     <Badge tone="teal">推荐 · {rec.id}</Badge>
-                    <p>{usageText(rec.resources ?? usageOf(plannedConfig(rec, analysis)))}</p>
+                    <p>{usageText(rec.resources)}</p>
                   </div>
                   {objectMode ? (
                     <p>
@@ -2885,8 +2565,8 @@ function EvaluationPlans({
                     </Btn>
                     <Btn
                       icon={Check}
-                      onClick={() => {
-                        savePlan(rec, analysis);
+                      onClick={async () => {
+                        if (!await savePlan(rec, analysis)) return;
                         notify("推荐方案已保存");
                       }}
                     >
@@ -3035,6 +2715,8 @@ function EvaluationPlans({
                               {r.changes.length
                                 ? r.changes.map(describeChange).join("；")
                                 : "保留基线"}
+                              {!!r.result?.coreRatios?.length && <div className="muted">{r.result.coreRatios.map(x=>x.id+" "+x.up+"G").join(" · ")}</div>}
+                              {r.result?.attribution?.ttft && <div className="muted">首 token 主耗时 · {costLabels[r.result.attribution.ttft.largest]}</div>}
                               {resultDeployments(r.result).map((label) => (
                                 <Fragment key={label}><br />{label}</Fragment>
                               ))}
@@ -3051,7 +2733,7 @@ function EvaluationPlans({
                               <td>{r.config.distribution}</td>
                             </>
                           )}
-                          <td>{usageText(r.resources ?? (r.legal ? usageOf(plannedConfig(r, analysis)) : null))}</td>
+                          <td>{usageText(r.resources)}</td>
                           <td>{compareThroughput(r.result)}</td>
                           <td>{compareLatency(r.result)}</td>
                           <td>
@@ -3089,7 +2771,7 @@ function EvaluationPlans({
                   <div>
                     <strong>{p.name}</strong>
                     <p>
-                      {usageText(p.resources ?? usageOf(p.config))} · {stamp(p.time)} ·{" "}
+                      {usageText(p.resources)} · {stamp(p.time)} ·{" "}
                       {p.config.model
                         ? "对象拓扑"
                         : p.config.distribution + "分布"}
@@ -3117,8 +2799,10 @@ function EvaluationPlans({
                     </Btn>
                     <Btn
                       icon={ExportIcon}
-                      onClick={() => {
-                        const g = topology(p.config);
+                      onClick={async () => {
+                        let g;
+                        try { g = (await planningApi("topology",{config:p.config})).graph; }
+                        catch (e) { notify(e.message,"error"); return; }
                         download(
                           p.name + "-配置清单.csv",
                           csv([
@@ -3129,7 +2813,7 @@ function EvaluationPlans({
                               "类型",
                               "角色",
                               "端口数",
-                              "链路 Gbps",
+                              "链路 Gbps", "线长 km", "传播 μs", "启用状态",
                             ],
                             ...g.devices.map((d) => [
                               "设备",
@@ -3140,7 +2824,7 @@ function EvaluationPlans({
                                 : d.type,
                               names.role(d.state ?? d.role),
                               d.ports,
-                              "",
+                              "", "", "", d.enabled===false?"停用":"启用",
                             ]),
                             ...g.links
                               .filter((l) => l.ports)
@@ -3151,7 +2835,7 @@ function EvaluationPlans({
                                 l.type,
                                 "",
                                 l.ports,
-                                l.gbps,
+                                l.gbps, l.lengthKm??0, l.propagationUs, l.down?"停用":"启用",
                               ]),
                           ]),
                           "text/csv",
@@ -3160,7 +2844,7 @@ function EvaluationPlans({
                     >
                       配置清单
                     </Btn>
-                    <Btn primary icon={ExportIcon} onClick={() => exportPlan(p)}>
+                    <Btn primary icon={ExportIcon} onClick={() => exportPlan(p).catch(e=>notify(e.message,"error"))}>
                       评估报告
                     </Btn>
                   </div>
@@ -3181,7 +2865,7 @@ function EvaluationPlans({
           <div className="modal-body">
             <div className="actions">
               <Status pass={!!picked.pass} />
-              <Badge>{usageText(picked.resources ?? (picked.legal ? usageOf(pickedConfig) : null))}</Badge>
+              <Badge>{usageText(picked.resources ?? preview.data?.resources)}</Badge>
             </div>
             {objectMode ? (
               <div className="table-wrap">
@@ -3207,7 +2891,7 @@ function EvaluationPlans({
                       >
                         <td>{change.name ?? change.id}</td>
                         <td>
-                          {change.field === "current"
+                          {change.field === "ratio" ? "Core 收敛比" : change.field === "lengthKm" ? "线缆长度" : change.field === "current"
                             ? "批量规则"
                             : change.field === "gbps"
                               ? "链路速率"
@@ -3246,7 +2930,7 @@ function EvaluationPlans({
                       </tr>
                     </thead>
                     <tbody>
-                      {NETWORK_DIMENSIONS.filter(
+                      {(original.data?.dimensions ?? []).filter(
                         (dimension) =>
                           picked.config[dimension.field] !==
                           analysis.input.config[dimension.field],
@@ -3275,12 +2959,12 @@ function EvaluationPlans({
             {picked.result && (
               <>
                 <div className="mini-topology">
-                  {objectMode ? (
-                    <ObjectGraphView graph={topology(pickedConfig)} />
+                  {!preview.data ? (preview.error ?? "正在加载拓扑…") : objectMode ? (
+                    <ObjectGraphView graph={preview.data.graph} />
                   ) : (
                     <TopologyView
-                      graph={topology(pickedConfig)}
-                      capacities={capacity(pickedConfig)}
+                      graph={preview.data.graph}
+                      capacities={preview.data.graph.capacities}
                       domain="D02"
                     />
                   )}
@@ -3346,8 +3030,8 @@ function EvaluationPlans({
                 <div className="actions end">
                   <Btn
                     icon={Check}
-                    onClick={() => {
-                      savePlan(picked, analysis);
+                    onClick={async () => {
+                      if (!await savePlan(picked, analysis)) return;
                       notify("候选方案已保存");
                     }}
                   >
@@ -3403,7 +3087,7 @@ function App() {
     uplinkGbps: 100,
     accessGbps: 100,
   });
-  const worker = useRef(null);
+  const request = useRef(null);
   const notified = useRef(null);
   const p = db.projects.find((x) => x.id === db.active) ?? db.projects[0];
   const currentPlan =
@@ -3458,9 +3142,22 @@ function App() {
       ),
     }));
   const patch = (values) => patchFor(p.id, values);
+  useEffect(() => {
+    if (p.config.model) return;
+    const controller = new AbortController();
+    const {config, display, workload, limits, search} = p;
+    planningApi("migrate", {config,display,workload,limits,search}, {signal:controller.signal})
+      .then(data => {
+        if (!controller.signal.aborted) patch({...data,analysis:undefined,migrationIssue:undefined});
+      })
+      .catch(e => {
+        if (!controller.signal.aborted) patch({migrationIssue:e.message});
+      });
+    return () => controller.abort();
+  }, [p.id,p.config]);
   function abort() {
-    worker.current?.terminate();
-    worker.current = null;
+    request.current?.abort();
+    request.current = null;
     setTask(null);
   }
   function open(id, destination = "simulation") {
@@ -3475,32 +3172,18 @@ function App() {
     changePage(destination);
   }
   function launch(type, input, options = {}) {
-    if (worker.current) return;
-    const proc = new Worker(new URL("./worker.js", import.meta.url), {
-      type: "module",
-    });
-    worker.current = proc;
+    if (request.current) return;
+    const proc = new AbortController();
+    request.current = proc;
     setTask({ type });
     const time = Date.now();
     const stop = () => {
-      proc.terminate();
-      worker.current = null;
+      request.current = null;
       setTask(null);
     };
-    proc.onerror = () => {
+    const complete = (data) => {
+      if (request.current !== proc) return;
       stop();
-      notify("计算进程异常，请重新运行。", "error");
-    };
-    proc.onmessage = ({ data }) => {
-      if (data.progress) {
-        setTask({ type, progress: data.progress });
-        return;
-      }
-      stop();
-      if (data.error) {
-        notify(data.error, "error");
-        return;
-      }
       const searchRun = type === "search";
       const { baselineDetail, ...analysisResult } = searchRun
         ? data.result
@@ -3547,19 +3230,18 @@ function App() {
                   input,
                   search: options.search,
                   objective: options.search.objective,
-                  cachedBaseline: Boolean(options.cached?.baseline),
                   result: analysisResult,
                 },
               }
             : {}),
           ...(entry &&
-          !previous.history.some(
+          (input.workload.mode==="service" || !previous.history.some(
             (item) =>
               item.plan === entry.plan &&
               !item.fault &&
               !entry.fault &&
               same(item.input, entry.input),
-          )
+          ))
             ? { history: [entry, ...previous.history].slice(0, 40) }
             : {}),
         }));
@@ -3584,21 +3266,29 @@ function App() {
         );
       }
     };
-    proc.postMessage({
-      type,
+    const searching = type === "search";
+    planningApi(searching ? "optimize" : "simulate", {
       ...input,
-      fault: options.fault,
-      faults: faultsOf(input),
-      detailOnly: options.detailOnly,
+      fault: options.fault || null,
+      faults: options.detailOnly || options.fault ? [] : faultsOf(input),
       search: options.search,
-      cached: options.cached,
-      detail: options.detail,
-    });
+      detail: true,
+    }, {
+      signal: proc.signal,
+      onProgress: searching ? progress => {
+        if (request.current === proc) setTask({ type, progress });
+      } : undefined,
+    }).then(response => complete(searching ? {result: response} :
+      options.detailOnly ? {...response, faultResults:options.faultResults} : response))
+      .catch(error => {
+        if (proc.signal.aborted || request.current !== proc) return;
+        stop();
+        notify(error.message, "error");
+      });
   }
   function run(over) {
     const selected = over?.plan ?? currentPlan;
-    const input =
-      over?.entry?.input ?? over?.input ?? selected?.input ?? snapshot(p);
+    const input = clone(over?.entry?.input ?? over?.input ?? selected?.input ?? snapshot(p));
     const selectedFault = over?.entry?.fault ?? over?.fault ?? false;
     launch("simulate", input, {
       ...over,
@@ -3609,78 +3299,51 @@ function App() {
     });
   }
   function evaluate() {
-    if (worker.current) return;
+    if (request.current) return;
+    if (!currentPlan && !p.config.model && !p.migrationIssue) {
+      notify("正在迁移旧版拓扑，请稍后运行");
+      return;
+    }
     if (!currentPlan && p.migrationIssue) {
       notify("请先在资源页导入可用的对象拓扑", "error");
       changePage("resources");
       return;
     }
     setWorkbenchTab("results");
-    const base = withoutFaults(currentPlan?.input ?? snapshot(p));
+    const base = clone(withoutFaults(currentPlan?.input ?? snapshot(p)));
     const input = selectedFaults.length
       ? { ...base, faults: clone(selectedFaults) }
       : base;
-    const matchesBase = (item) =>
-      item && !item.fault && same(withoutFaults(item.input), base);
-    const memory = matchesBase(result) ? result : null;
-    const history = p.history.find(matchesBase);
-    const prior = matchesBase(p.analysis) ? p.analysis : null;
-    const sameFaults = (item) =>
-      item && same(faultsOf(item.input), selectedFaults);
-    const previousFaultResults = sameFaults(memory)
-      ? memory.faultResults
-      : undefined;
-    const recorded =
-      selectedFaults.length &&
-      p.history.find((item) => matchesBase(item) && sameFaults(item));
-    const baselineFaultResults = !selectedFaults.length
-      ? []
-      : (previousFaultResults ??
-        recorded?.faultResults ??
-        (sameFaults(prior) ? prior.result.baselineFaultResults : undefined) ??
-        (sameFaults(currentPlan) ? currentPlan.faultResults : undefined));
-    const baseline =
-      memory?.summary ??
-      history?.summary ??
-      (prior?.result.baseline ? summary(prior.result.baseline) : undefined) ??
-      (currentPlan?.result ? summary(currentPlan.result) : undefined);
-    const cached = { baseline, baselineFaultResults };
-    const enabled = activeDimensions(input.config, p.search).length > 0;
-    if (currentPlan || !enabled) {
-      if (baseline && baselineFaultResults) {
-        setResult({
-          time:
-            memory?.time ??
-            history?.time ??
-            currentPlan?.time ??
-            prior?.time ??
-            Date.now(),
-          input,
-          fault: false,
-          plan: currentPlan?.id ?? "",
-          label: currentPlan?.name ?? "项目基线",
-          result: memory?.result ?? baseline,
-          summary: baseline,
-          faultResults: baselineFaultResults,
-          partial: !memory || memory.partial,
-        });
-        notify("已复用相同输入的评估结果");
-      } else run({ input, cached });
-      return;
+    if (currentPlan || !selectedDimensions(p.search).length) {
+      run({ input });
+    } else {
+      launch("search", input, {search: clone(p.search)});
     }
-    launch("search", input, {
-      search: clone(p.search),
-      cached,
-      detail: !baseline,
-    });
   }
 
-  function inspect(row, analysis) {
+  async function inspect(row, analysis) {
+    if (request.current) return;
+    const proc = new AbortController();
+    request.current = proc;
+    setTask({type:"simulate"});
+    let config;
+    try {
+      ({config} = await planningApi("topology",candidateInput(row,analysis),{signal:proc.signal}));
+      if (proc.signal.aborted) return;
+    } catch (e) {
+      if (!proc.signal.aborted) notify(e.message,"error");
+      return;
+    } finally {
+      if (request.current === proc) {
+        request.current = null;
+        setTask(null);
+      }
+    }
     const candidate = {
       id: "preview-" + analysis.time + "-" + row.id,
       name: row.id,
       preview: true,
-      input: { ...analysis.input, config: plannedConfig(row, analysis) },
+      input: { ...analysis.input, config },
     };
     setPreviewPlan(candidate);
     setPlan(candidate.id);
@@ -3688,7 +3351,6 @@ function App() {
     setWorkbenchTab("results");
     run({
       plan: candidate,
-      cached: { baselineFaultResults: row.faultResults },
       scroll: true,
     });
   }
@@ -3720,15 +3382,16 @@ function App() {
       scroll: true,
     });
   }
-  function addProject() {
+  async function addProject() {
     if (!name.trim()) return;
     const id = uuid();
     let generated;
     try {
-      generated = starter === CROSS_CLUSTER_PRESET
+      generated = templates[starter] ? fromTemplate(starter) : starter === CROSS_CLUSTER_PRESET
         ? crossClusterProject()
-        : newTopologyProject(starter, clusterCount, closSettings);
-      inspectModel(generated.config.model);
+        : await planningApi("template",{start:starter,clusterCount,settings:closSettings});
+      if (templates[starter] || starter === CROSS_CLUSTER_PRESET)
+        await planningApi("topology",{config:generated.config});
     } catch (error) {
       notify(error.message, "error");
       return;
@@ -3764,11 +3427,14 @@ function App() {
     setDb((prev) => ({ ...prev, projects: [...prev.projects, item] }));
     notify("项目已复制，含已有配置及任务快照");
   }
-  function savePlan(row, analysis) {
+  async function savePlan(row, analysis) {
     const id = "plan-" + analysis.time + "-" + row.id;
     const existing = p.plans.find((x) => x.id === id);
     if (existing) return existing;
-    const config = plannedConfig(row, analysis);
+    let scene;
+    try { scene = await planningApi("topology",candidateInput(row,analysis)); }
+    catch (e) { notify(e.message,"error"); return; }
+    const {config} = scene;
     const item = {
       id,
       name:
@@ -3782,7 +3448,7 @@ function App() {
       result: row.result,
       fault: row.fault,
       faultResults: row.faultResults,
-      resources: row.resources ?? objectResourceUsage(topology(config)),
+      resources: row.resources ?? scene.resources,
     };
     patchFor(p.id, (prev) => ({ plans: [item, ...prev.plans] }));
     return item;
@@ -3793,7 +3459,6 @@ function App() {
     setWorkbenchTab("results");
     run({
       plan: item,
-      cached: { baselineFaultResults: item.faultResults },
       scroll: true,
     });
   }
@@ -3807,11 +3472,11 @@ function App() {
           </div>
           <div>
             <strong>智算网络规划</strong>
-            <small>NETWORK STUDIO</small>
+
           </div>
         </div>
         <div className="side-main">
-          <div className="side-label">当前工作空间</div>
+          <div className="side-label">当前项目</div>
           <button className="workspace" onClick={() => setDialog("switch")}>
             <div className="workspace-icon">
               <Database size={17} />
@@ -3822,7 +3487,7 @@ function App() {
             </div>
             <ChevronDown size={15} />
           </button>
-          <div className="side-label navigation-label">平台模块</div>
+
           <nav>
             {MODULES.map(([key, label, Icon, num]) => (
               <button
@@ -3832,7 +3497,7 @@ function App() {
               >
                 <Icon size={18} />
                 <span>{label}</span>
-                <small>{num}</small>
+
               </button>
             ))}
           </nav>
@@ -3842,7 +3507,7 @@ function App() {
             <CircleHelp size={17} /> 平台说明 <ArrowUpRight size={13} />
           </button>
           <div className="version">
-            <span className="dot green" /> DEMO WORKSPACE <span>V1.0</span>
+            <span className="dot green" /> 本地工作区
           </div>
         </div>
       </aside>
@@ -3874,11 +3539,9 @@ function App() {
             )}
             <span className="engine-pill">
               <span className={"dot " + (task ? "pulse" : "green")} />
-              {task ? "引擎运行中" : "流级引擎就绪"}
+              {task ? "引擎运行中" : p.workload.mode === "service" ? "理论估时" : "流级引擎就绪"}
             </span>
-            <div className="avatar" title="本地规划员">
-              规
-            </div>
+
           </div>
         </header>
         <DisplayContext.Provider
@@ -3894,11 +3557,12 @@ function App() {
           }
         >
           <main className="content" key={p.id + "-" + page}>
+            {page === "compare" && <CompareRuns projects={db.projects} go={changePage} />}
             {page === "projects" && (
               <ProjectPage
                 projects={db.projects}
                 active={p.id}
-                open={(id) => open(id, "resources")}
+                open={open}
                 create={(initialStage = DEFAULT_PROJECT_STAGE) => {
                   setName("");
                   setKind("通用网络规划");
@@ -3959,7 +3623,7 @@ function App() {
                 results={
                   (task?.type === "search" ||
                     (p.analysis &&
-                      activeDimensions(p.config, p.search).length > 0)) && (
+                      selectedDimensions(p.search).length > 0)) && (
                     <EvaluationPlans
                       view="results"
                       selectedFaults={selectedFaults}
@@ -4073,7 +3737,10 @@ function App() {
               value={starter}
               onChange={(value) => {
                 setStarter(value);
-                if (value === CROSS_CLUSTER_PRESET) {
+                if (templates[value]) {
+                  setName(name.trim() || templates[value].name);
+                  setKind("推理网络部署");
+                } else if (value === CROSS_CLUSTER_PRESET) {
                   setName(name.trim() || "跨集群推理规划");
                   setKind("推理网络部署");
                 }
@@ -4082,7 +3749,8 @@ function App() {
                 ["clos", "从 Clos 生成"],
                 ["import", "导入现网"],
                 ["blank", "空白建模"],
-                [CROSS_CLUSTER_PRESET, "跨集群推理规划 · 昇腾 950 / H20"],
+                ...Object.entries(templates).map(([id,t]) => [id,t.name]),
+                [CROSS_CLUSTER_PRESET, "跨集群推理规划 · 双路互联"],
               ]}
             />
             {starter === "clos" ? (
@@ -4124,7 +3792,7 @@ function App() {
               <p className="muted">
                 {starter === "import"
                   ? "创建后在资源页上传 JSON 或 Excel。"
-                  : starter === CROSS_CLUSTER_PRESET
+                  : templates[starter] || starter === CROSS_CLUSTER_PRESET
                     ? "预填两侧计算池、跨集群链路、单模型负载和 SLO。"
                     : "创建后在资源页添加集群、设备和连接。"}
               </p>
@@ -4184,7 +3852,7 @@ function App() {
                       run({ entry: item, quiet: true });
                     }}
                   >
-                    打开快照
+                    复跑快照
                   </Btn>
                 </div>
               ))
@@ -4204,12 +3872,10 @@ function App() {
               项目保存拓扑、负载、约束、仿真快照及候选方案。资源建模、仿真和寻优都可独立操作。
             </p>
             <p>
-              引擎使用 0.5 ms 时间步，以流批次和 ECMP
-              路径近似计算网络共享与存储处理。链路峰值取单向时间步最大值。P99
-              是完成消息的分域时延统计，超出计算窗口的消息会单独导致完成率检查失败。
+              理论 PD 服务由后端事件时钟驱动。每个请求依次经历排队、Prefill、KV 交接和 Decode。链路峰值按 50 ms 窗口计算，首 token 在 Decode 首步完成时生成。固定实例的存储依赖与排队、物理路径和候选评估均由后端计算。
             </p>
             <p>
-              示例项目使用合成数据。存储吞吐、IOPS、基础服务时延和单价由项目数据提供。各网络域的存储容量分别计量。
+              卡型目录使用示例规格，算子时间为理论估值。节点拖动仅调整当前画布，复位可恢复布局。
             </p>
           </div>
         </Modal>

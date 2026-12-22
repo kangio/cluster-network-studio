@@ -1,0 +1,850 @@
+{
+  "id": "cross-cluster-inference",
+  "name": "跨集群推理规划",
+  "kind": "推理网络部署",
+  "stage": "design",
+  "description": "双路跨集群互联。按单模型 SLO 比较实例规模和跨集群 KV 带宽。参数为演示值。",
+  "config": {
+    "model": {
+      "version": 1,
+      "clusters": [
+        {
+          "id": "prefill",
+          "name": "集群 A"
+        },
+        {
+          "id": "decode",
+          "name": "集群 B"
+        }
+      ],
+      "networks": [
+        {
+          "id": "inference",
+          "name": "跨集群推理网络"
+        }
+      ],
+      "models": [
+        {
+          "id": "fabric-switch",
+          "name": "16 口 200G 交换机",
+          "kind": "switch",
+          "portCount": 16,
+          "maxGbps": 200,
+          "ratesGbps": [
+            100,
+            200
+          ],
+          "switchGbps": 3200
+        },
+        {
+          "id": "compute-a",
+          "name": "计算节点 A",
+          "kind": "compute",
+          "portCount": 2,
+          "maxGbps": 200,
+          "ratesGbps": [
+            200
+          ],
+          "cards": 4,
+          "cardModel": "950 PR"
+        },
+        {
+          "id": "compute-b",
+          "name": "计算节点 B",
+          "kind": "compute",
+          "portCount": 2,
+          "maxGbps": 200,
+          "ratesGbps": [
+            200
+          ],
+          "cards": 2,
+          "cardModel": "950 DT"
+        }
+      ],
+      "groups": [
+        {
+          "id": "prefill-pool",
+          "name": "Prefill 计算池"
+        },
+        {
+          "id": "prefill-leaves",
+          "name": "Prefill Leaf"
+        },
+        {
+          "id": "prefill-spines",
+          "name": "Prefill Spine"
+        },
+        {
+          "id": "decode-pool",
+          "name": "Decode 计算池"
+        },
+        {
+          "id": "decode-leaves",
+          "name": "Decode Leaf"
+        },
+        {
+          "id": "decode-spines",
+          "name": "Decode Spine"
+        }
+      ],
+      "devices": [
+        {
+          "id": "prefill-leaf",
+          "cluster": "prefill",
+          "group": "prefill-leaves",
+          "model": "fabric-switch",
+          "role": "Prefill Leaf"
+        },
+        {
+          "id": "prefill-leaf-2",
+          "cluster": "prefill",
+          "group": "prefill-leaves",
+          "model": "fabric-switch",
+          "role": "Prefill Leaf"
+        },
+        {
+          "id": "prefill-spine-1",
+          "cluster": "prefill",
+          "group": "prefill-spines",
+          "model": "fabric-switch",
+          "role": "Spine"
+        },
+        {
+          "id": "prefill-spine-2",
+          "cluster": "prefill",
+          "group": "prefill-spines",
+          "model": "fabric-switch",
+          "role": "Spine"
+        },
+        {
+          "id": "prefill-node-1",
+          "cluster": "prefill",
+          "group": "prefill-pool",
+          "model": "compute-a",
+          "role": "compute"
+        },
+        {
+          "id": "prefill-node-2",
+          "cluster": "prefill",
+          "group": "prefill-pool",
+          "model": "compute-a",
+          "role": "compute"
+        },
+        {
+          "id": "prefill-node-3",
+          "cluster": "prefill",
+          "group": "prefill-pool",
+          "model": "compute-a",
+          "role": "compute"
+        },
+        {
+          "id": "prefill-node-4",
+          "cluster": "prefill",
+          "group": "prefill-pool",
+          "model": "compute-a",
+          "role": "compute"
+        },
+        {
+          "id": "decode-leaf",
+          "cluster": "decode",
+          "group": "decode-leaves",
+          "model": "fabric-switch",
+          "role": "Decode Leaf"
+        },
+        {
+          "id": "decode-leaf-2",
+          "cluster": "decode",
+          "group": "decode-leaves",
+          "model": "fabric-switch",
+          "role": "Decode Leaf"
+        },
+        {
+          "id": "decode-spine-1",
+          "cluster": "decode",
+          "group": "decode-spines",
+          "model": "fabric-switch",
+          "role": "Spine"
+        },
+        {
+          "id": "decode-spine-2",
+          "cluster": "decode",
+          "group": "decode-spines",
+          "model": "fabric-switch",
+          "role": "Spine"
+        },
+        {
+          "id": "decode-node-1",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-2",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-3",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-4",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-5",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-6",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-7",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        },
+        {
+          "id": "decode-node-8",
+          "cluster": "decode",
+          "group": "decode-pool",
+          "model": "compute-b",
+          "role": "compute"
+        }
+      ],
+      "ports": [
+        {
+          "id": "prefill-uplink-1-a",
+          "device": "prefill-leaf"
+        },
+        {
+          "id": "prefill-uplink-1-b",
+          "device": "prefill-spine-1"
+        },
+        {
+          "id": "prefill-leaf-2-uplink-1-a",
+          "device": "prefill-leaf-2"
+        },
+        {
+          "id": "prefill-leaf-2-uplink-1-b",
+          "device": "prefill-spine-1"
+        },
+        {
+          "id": "prefill-uplink-2-a",
+          "device": "prefill-leaf"
+        },
+        {
+          "id": "prefill-uplink-2-b",
+          "device": "prefill-spine-2"
+        },
+        {
+          "id": "prefill-leaf-2-uplink-2-a",
+          "device": "prefill-leaf-2"
+        },
+        {
+          "id": "prefill-leaf-2-uplink-2-b",
+          "device": "prefill-spine-2"
+        },
+        {
+          "id": "prefill-node-1-access-a",
+          "device": "prefill-node-1"
+        },
+        {
+          "id": "prefill-node-1-access-b",
+          "device": "prefill-leaf"
+        },
+        {
+          "id": "prefill-node-1-access-2-a",
+          "device": "prefill-node-1"
+        },
+        {
+          "id": "prefill-node-1-access-2-b",
+          "device": "prefill-leaf-2"
+        },
+        {
+          "id": "prefill-node-2-access-a",
+          "device": "prefill-node-2"
+        },
+        {
+          "id": "prefill-node-2-access-b",
+          "device": "prefill-leaf"
+        },
+        {
+          "id": "prefill-node-2-access-2-a",
+          "device": "prefill-node-2"
+        },
+        {
+          "id": "prefill-node-2-access-2-b",
+          "device": "prefill-leaf-2"
+        },
+        {
+          "id": "prefill-node-3-access-a",
+          "device": "prefill-node-3"
+        },
+        {
+          "id": "prefill-node-3-access-b",
+          "device": "prefill-leaf"
+        },
+        {
+          "id": "prefill-node-3-access-2-a",
+          "device": "prefill-node-3"
+        },
+        {
+          "id": "prefill-node-3-access-2-b",
+          "device": "prefill-leaf-2"
+        },
+        {
+          "id": "prefill-node-4-access-a",
+          "device": "prefill-node-4"
+        },
+        {
+          "id": "prefill-node-4-access-b",
+          "device": "prefill-leaf"
+        },
+        {
+          "id": "prefill-node-4-access-2-a",
+          "device": "prefill-node-4"
+        },
+        {
+          "id": "prefill-node-4-access-2-b",
+          "device": "prefill-leaf-2"
+        },
+        {
+          "id": "decode-uplink-1-a",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-uplink-1-b",
+          "device": "decode-spine-1"
+        },
+        {
+          "id": "decode-leaf-2-uplink-1-a",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-leaf-2-uplink-1-b",
+          "device": "decode-spine-1"
+        },
+        {
+          "id": "decode-uplink-2-a",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-uplink-2-b",
+          "device": "decode-spine-2"
+        },
+        {
+          "id": "decode-leaf-2-uplink-2-a",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-leaf-2-uplink-2-b",
+          "device": "decode-spine-2"
+        },
+        {
+          "id": "decode-node-1-access-a",
+          "device": "decode-node-1"
+        },
+        {
+          "id": "decode-node-1-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-1-access-2-a",
+          "device": "decode-node-1"
+        },
+        {
+          "id": "decode-node-1-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-2-access-a",
+          "device": "decode-node-2"
+        },
+        {
+          "id": "decode-node-2-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-2-access-2-a",
+          "device": "decode-node-2"
+        },
+        {
+          "id": "decode-node-2-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-3-access-a",
+          "device": "decode-node-3"
+        },
+        {
+          "id": "decode-node-3-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-3-access-2-a",
+          "device": "decode-node-3"
+        },
+        {
+          "id": "decode-node-3-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-4-access-a",
+          "device": "decode-node-4"
+        },
+        {
+          "id": "decode-node-4-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-4-access-2-a",
+          "device": "decode-node-4"
+        },
+        {
+          "id": "decode-node-4-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-5-access-a",
+          "device": "decode-node-5"
+        },
+        {
+          "id": "decode-node-5-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-5-access-2-a",
+          "device": "decode-node-5"
+        },
+        {
+          "id": "decode-node-5-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-6-access-a",
+          "device": "decode-node-6"
+        },
+        {
+          "id": "decode-node-6-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-6-access-2-a",
+          "device": "decode-node-6"
+        },
+        {
+          "id": "decode-node-6-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-7-access-a",
+          "device": "decode-node-7"
+        },
+        {
+          "id": "decode-node-7-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-7-access-2-a",
+          "device": "decode-node-7"
+        },
+        {
+          "id": "decode-node-7-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "decode-node-8-access-a",
+          "device": "decode-node-8"
+        },
+        {
+          "id": "decode-node-8-access-b",
+          "device": "decode-leaf"
+        },
+        {
+          "id": "decode-node-8-access-2-a",
+          "device": "decode-node-8"
+        },
+        {
+          "id": "decode-node-8-access-2-b",
+          "device": "decode-leaf-2"
+        },
+        {
+          "id": "DCI-1-a",
+          "device": "prefill-spine-1"
+        },
+        {
+          "id": "DCI-1-b",
+          "device": "decode-spine-1"
+        },
+        {
+          "id": "DCI-2-a",
+          "device": "prefill-spine-2"
+        },
+        {
+          "id": "DCI-2-b",
+          "device": "decode-spine-2"
+        }
+      ],
+      "links": [
+        {
+          "id": "prefill-uplink-1",
+          "a": "prefill-uplink-1-a",
+          "b": "prefill-uplink-1-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-leaf-2-uplink-1",
+          "a": "prefill-leaf-2-uplink-1-a",
+          "b": "prefill-leaf-2-uplink-1-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-uplink-2",
+          "a": "prefill-uplink-2-a",
+          "b": "prefill-uplink-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-leaf-2-uplink-2",
+          "a": "prefill-leaf-2-uplink-2-a",
+          "b": "prefill-leaf-2-uplink-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-1-access",
+          "a": "prefill-node-1-access-a",
+          "b": "prefill-node-1-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-1-access-2",
+          "a": "prefill-node-1-access-2-a",
+          "b": "prefill-node-1-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-2-access",
+          "a": "prefill-node-2-access-a",
+          "b": "prefill-node-2-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-2-access-2",
+          "a": "prefill-node-2-access-2-a",
+          "b": "prefill-node-2-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-3-access",
+          "a": "prefill-node-3-access-a",
+          "b": "prefill-node-3-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-3-access-2",
+          "a": "prefill-node-3-access-2-a",
+          "b": "prefill-node-3-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-4-access",
+          "a": "prefill-node-4-access-a",
+          "b": "prefill-node-4-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "prefill-node-4-access-2",
+          "a": "prefill-node-4-access-2-a",
+          "b": "prefill-node-4-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-uplink-1",
+          "a": "decode-uplink-1-a",
+          "b": "decode-uplink-1-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-leaf-2-uplink-1",
+          "a": "decode-leaf-2-uplink-1-a",
+          "b": "decode-leaf-2-uplink-1-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-uplink-2",
+          "a": "decode-uplink-2-a",
+          "b": "decode-uplink-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-leaf-2-uplink-2",
+          "a": "decode-leaf-2-uplink-2-a",
+          "b": "decode-leaf-2-uplink-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-1-access",
+          "a": "decode-node-1-access-a",
+          "b": "decode-node-1-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-1-access-2",
+          "a": "decode-node-1-access-2-a",
+          "b": "decode-node-1-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-2-access",
+          "a": "decode-node-2-access-a",
+          "b": "decode-node-2-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-2-access-2",
+          "a": "decode-node-2-access-2-a",
+          "b": "decode-node-2-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-3-access",
+          "a": "decode-node-3-access-a",
+          "b": "decode-node-3-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-3-access-2",
+          "a": "decode-node-3-access-2-a",
+          "b": "decode-node-3-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-4-access",
+          "a": "decode-node-4-access-a",
+          "b": "decode-node-4-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-4-access-2",
+          "a": "decode-node-4-access-2-a",
+          "b": "decode-node-4-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-5-access",
+          "a": "decode-node-5-access-a",
+          "b": "decode-node-5-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-5-access-2",
+          "a": "decode-node-5-access-2-a",
+          "b": "decode-node-5-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-6-access",
+          "a": "decode-node-6-access-a",
+          "b": "decode-node-6-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-6-access-2",
+          "a": "decode-node-6-access-2-a",
+          "b": "decode-node-6-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-7-access",
+          "a": "decode-node-7-access-a",
+          "b": "decode-node-7-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-7-access-2",
+          "a": "decode-node-7-access-2-a",
+          "b": "decode-node-7-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-8-access",
+          "a": "decode-node-8-access-a",
+          "b": "decode-node-8-access-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "decode-node-8-access-2",
+          "a": "decode-node-8-access-2-a",
+          "b": "decode-node-8-access-2-b",
+          "gbps": 200,
+          "network": "inference"
+        },
+        {
+          "id": "DCI-1",
+          "a": "DCI-1-a",
+          "b": "DCI-1-b",
+          "gbps": 100,
+          "network": "inference"
+        },
+        {
+          "id": "DCI-2",
+          "a": "DCI-2-a",
+          "b": "DCI-2-b",
+          "gbps": 100,
+          "network": "inference"
+        }
+      ],
+      "pools": [
+        {
+          "id": "prefill-pool",
+          "kind": "compute",
+          "members": [
+            "prefill-node-1",
+            "prefill-node-2",
+            "prefill-node-3",
+            "prefill-node-4"
+          ],
+          "clusters": [
+            "prefill"
+          ]
+        },
+        {
+          "id": "decode-pool",
+          "kind": "compute",
+          "members": [
+            "decode-node-1",
+            "decode-node-2",
+            "decode-node-3",
+            "decode-node-4",
+            "decode-node-5",
+            "decode-node-6",
+            "decode-node-7",
+            "decode-node-8"
+          ],
+          "clusters": [
+            "decode"
+          ]
+        }
+      ],
+      "batchRules": [
+        {
+          "id": "prefill-replicas",
+          "name": "Prefill 实例数",
+          "kind": "instance-count",
+          "group": "prefill-pool",
+          "current": 2,
+          "cardsPerInstance": 4
+        },
+        {
+          "id": "decode-replicas",
+          "name": "Decode 实例数",
+          "kind": "instance-count",
+          "group": "decode-pool",
+          "current": 4,
+          "cardsPerInstance": 2
+        }
+      ]
+    }
+  },
+  "workload": {
+    "mode": "service",
+    "serviceLayout": "pd",
+    "duration": 60,
+    "seconds": 5,
+    "profiles": [],
+    "matrix": "时间ms,源端点,目的端点,消息MB,并发,类型,集群\n0,prefill-node-1,decode-node-1,536.870912,1,阶段间 KV 传输,prefill",
+    "services": [
+      {
+        "domain": "prefill",
+        "model": "Qwen3-32B",
+        "rate": 20,
+        "input": 2048,
+        "output": 96,
+        "instances": 8,
+        "readMB": 0,
+        "background": 0,
+        "ttftLimit": 500,
+        "tpotLimit": 50,
+        "pipeline": {
+          "prefill": "prefill-replicas",
+          "decode": "decode-replicas"
+        },
+        "theory": true,
+        "transferMs": 0,
+        "decodeSlots": 8
+      }
+    ]
+  },
+  "limits": {
+    "util": 100,
+    "clusters": {}
+  },
+  "search": {
+    "objective": "resources",
+    "object": {
+      "batchRules/prefill-replicas/current": {
+        "enabled": true,
+        "values": "1,2,4"
+      },
+      "batchRules/decode-replicas/current": {
+        "enabled": true,
+        "values": "2,4,6,8"
+      },
+      "links/DCI-1/gbps": {
+        "enabled": true,
+        "values": "100,200"
+      }
+    }
+  },
+  "history": [],
+  "plans": []
+}

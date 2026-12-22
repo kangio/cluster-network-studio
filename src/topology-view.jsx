@@ -1,47 +1,21 @@
-import React, { useId, useMemo, useState } from "react";
+import React, { useId, useMemo, useState, useRef, useEffect } from "react";
 
 export const deviceGroupKey = (device, tier) =>
   JSON.stringify([device.group ?? device.plane, tier, device.model]);
 const active = (device) => device.enabled !== false;
 const SWATCHES = {
+  core: ["#273e60", "#e5edf8", "#98adcc"],
   spine: ["#215bc1", "#edf4ff", "#b3cbfa"],
   leaf: ["#0f797d", "#e9f8f5", "#a8dcd3"],
   C: ["#4f579b", "#f1f1fe", "#c6c8f0"],
   S: ["#80533a", "#fff5e9", "#edcba9"],
 };
-const TIER = { spine: "Spine", leaf: "Leaf", C: "计算节点", S: "存储节点" };
+const TIER = { core: "Core", spine: "Spine", leaf: "Leaf", C: "计算节点", S: "存储节点" };
 const trim = (value, count) =>
   value.length > count ? value.slice(0, count - 1) + "…" : value;
 
 export function topologyTiers(graph) {
-  const byId = new Map(graph.devices.map((device) => [device.id, device]));
-  const access = new Set();
-  const connected = new Set();
-  for (const link of graph.links) {
-    for (const [id, peer] of [
-      [link.a, link.b],
-      [link.b, link.a],
-    ]) {
-      connected.add(id);
-      if (byId.get(peer)?.kind !== "switch") access.add(id);
-    }
-  }
-  return new Map(
-    graph.devices.map((device) => {
-      let tier;
-      if (device.kind === "compute") tier = "C";
-      else if (device.kind === "storage") tier = "S";
-      else if (/spine|core|核心|汇聚/i.test(device.type)) tier = "spine";
-      else if (
-        /leaf|tor|接入/i.test(device.type) ||
-        access.has(device.id) ||
-        !connected.has(device.id)
-      )
-        tier = "leaf";
-      else tier = "spine";
-      return [device.id, tier];
-    }),
-  );
+  return new Map(graph.devices.map(d => [d.id, d.tier]));
 }
 
 export function deviceGroupTitle(graph, device, tier) {
@@ -54,9 +28,7 @@ export function deviceGroupTitle(graph, device, tier) {
 }
 
 function collect(graph, network, mode, focus, reserve) {
-  const crossClusterNetworks = new Set(
-    graph.links.filter(({ interCluster }) => interCluster).map(({ network }) => network),
-  );
+  const splitClusters = new Set(graph.devices.map(d=>d.plane).filter(Boolean)).size > 1;
   const enabled = graph.links.filter(
     (link) => !link.down && (!network || link.network === network),
   );
@@ -93,10 +65,10 @@ function collect(graph, network, mode, focus, reserve) {
   const projection = new Map();
   for (const device of devices) {
     const networks = [...(incident.get(device.id)?.networks ?? [])];
-    const clusterLane = device.plane && networks.some((id) => crossClusterNetworks.has(id));
+    const clusterLane = splitClusters && device.plane;
     const lane = clusterLane
       ? "cluster/" + device.plane
-      : network || (networks.length === 1 ? networks[0] : "shared");
+      : splitClusters ? "shared" : network || (networks.length === 1 ? networks[0] : "shared");
     const type = tiers.get(device.id);
     const key =
       mode === "group" ? deviceGroupKey(device, type) + "@" + lane : device.id;
@@ -128,6 +100,8 @@ function collect(graph, network, mode, focus, reserve) {
       edges.set(key, { key, a, b, ids: [], capacity: 0, up: 0, interCluster: false });
     const edge = edges.get(key);
     edge.ids.push(link.id);
+    edge.distance = edge.distance===undefined ? link.lengthKm : edge.distance===link.lengthKm ? edge.distance : null;
+    edge.rate=edge.rate===undefined?link.gbps:edge.rate===link.gbps?edge.rate:null;
     edge.capacity += link.down ? 0 : link.gbps;
     edge.up += Number(!link.down);
     edge.interCluster ||= link.interCluster;
@@ -148,59 +122,70 @@ function arrange(nodes, networkNames, mode) {
       });
     lanes.get(node.lane).nodes.push(node);
   }
+  // A shared backbone sits over the cluster columns, never inside a third column.
+  const shared = lanes.get("shared");
+  const bridge = lanes.size > 1 && shared?.nodes.every(n=>n.type==="core")
+    && nodes.every(n=>n.type!=="core" || n.lane==="shared");
+  if (bridge) lanes.delete("shared");
   const slots = 4;
+  const compact = mode === "group" && nodes.some(n => n.type === "core");
   const cell = mode === "group" ? 140 : 127;
-  const height = mode === "group" ? 61 : 50;
+  const height = mode === "group" && !compact ? 61 : 50;
   const gap = 13;
-  const order = ["spine", "leaf", "C", "S"];
-  const bands = ["spine", "leaf", "end"];
-  const heights = [110, 110, 115];
+  const switches = nodes.some(n => n.type === "core") ? ["core","spine","leaf"] : ["spine","leaf"];
+  const end = switches.length;
+  const order = [...switches,"C","S"];
+  const bands = [...switches,"end"];
+  const heights = bands.map(() => compact ? 100 : 110);
   let width = 0;
   for (const lane of lanes.values()) {
     const byTier = order.map((type) =>
       lane.nodes.filter((node) => node.type === type),
     );
-    const split = byTier[2].length && byTier[3].length;
+    const split = byTier[end].length && byTier[end+1].length;
     const perTier = byTier.map((group, i) =>
-      Math.max(1, Math.min(split && i >= 2 ? 3 : slots, group.length)),
+      Math.max(1, Math.min(split && i >= end ? 3 : slots, group.length)),
     );
     const widths = byTier.map((group, i) =>
       group.length ? perTier[i] * cell : 0,
     );
     lane.width = Math.max(
       lanes.size === 1 ? 620 : 310,
-      widths[0] + 30,
-      widths[1] + 30,
-      widths[2] + widths[3] + (split ? 16 : 0) + 30,
+      ...widths.slice(0,end).map(w => w+30),
+      widths[end] + widths[end+1] + (split ? 16 : 0) + 30,
     );
     lane.x = width + 10;
     width += lane.width + 14;
     lane.rows = byTier;
     lane.slots = perTier;
     lane.split = split;
-    lane.endWidths = widths.slice(2);
+    lane.endWidths = widths.slice(end);
     const rowCounts = byTier.map((group, i) =>
       Math.ceil(group.length / perTier[i]),
     );
-    for (let i = 0; i < 3; i++)
+    for (let i = 0; i < bands.length; i++)
       heights[i] = Math.max(
         heights[i],
-        63 +
-          Math.max(rowCounts[i], i === 2 ? rowCounts[3] : 0) * (height + gap),
+        (compact ? 40 : 63) +
+          Math.max(rowCounts[i], i === end ? rowCounts[end+1] : 0) * (height + gap),
       );
   }
-  const y = [54, 54 + heights[0], 54 + heights[0] + heights[1]];
+  if (bridge) {
+    width = Math.max(width, Math.min(slots,shared.nodes.length)*cell+30);
+    heights[0] = Math.max(heights[0],Math.ceil(shared.nodes.length/slots)*(height+gap)+34);
+  }
+  const y = bands.map((_,i) => 54 + heights.slice(0,i).reduce((a,b)=>a+b,0));
   const positions = new Map();
   for (const lane of lanes.values()) {
     for (const [index, group] of lane.rows.entries()) {
-      const band = Math.min(2, index);
+      const band = Math.min(end, index);
       const slots = lane.slots[index];
       const endTotal = lane.endWidths[0] + lane.endWidths[1] + 16;
       const center =
-        lane.split && index >= 2
+        lane.split && index >= end
           ? lane.x +
             (lane.width - endTotal) / 2 +
-            (index === 2
+            (index === end
               ? lane.endWidths[0] / 2
               : lane.endWidths[0] + 16 + lane.endWidths[1] / 2)
           : lane.x + lane.width / 2;
@@ -208,22 +193,32 @@ function arrange(nodes, networkNames, mode) {
         const row = Math.floor(i / slots),
           col = i % slots;
         const last = Math.min(slots, group.length - row * slots);
+        const spacing = compact && last === 2 && !lane.split ? Math.min(290,lane.width/2) : cell;
         positions.set(node.key, {
-          x: center + (col - (last - 1) / 2) * cell,
-          y: y[band] + 53 + row * (height + gap),
+          x: center + (col - (last - 1) / 2) * spacing,
+          // Route lower rows through gaps between the upper cards.
+          gutter: row && band === end ? center + (col - Math.floor(last/2) + (slots%2 ? .5 : 0)) * cell : null,
+          entryY: y[band] + (compact ? 43 : 53) - height / 2 - 4,
+          y: y[band] + (compact ? 43 : 53) + row * (height + gap),
           w: cell - 13,
           h: height,
         });
       });
     }
   }
+  if(bridge) shared.nodes.forEach((n,i)=>{
+    const row = Math.floor(i/slots);
+    const count = Math.min(slots,shared.nodes.length-row*slots);
+    positions.set(n.key,{x:width/2+4+(i%slots-(count-1)/2)*cell, y:y[0]+37+row*(height+gap),w:cell-13,h:height});
+  });
   return {
+    bridge,
     lanes: [...lanes.values()],
     bands,
     heights,
     y,
     width: Math.max(width + 8, 640),
-    height: y[2] + heights[2] + 10,
+    height: y[end] + heights[end] + 10,
     positions,
   };
 }
@@ -249,6 +244,10 @@ function edgePath(a, b) {
   const [start, end] = a.y < b.y ? [a, b] : [b, a];
   const first = start.y + start.h / 2,
     last = end.y - end.h / 2;
+  if (end.gutter != null && first < end.entryY) {
+    const turn = (first + end.entryY)/2;
+    return `M ${start.x} ${first} C ${start.x} ${turn} ${end.gutter} ${turn} ${end.gutter} ${end.entryY} V ${last-6} H ${end.x} V ${last}`;
+  }
   const mid = (first + last) / 2;
   return (
     "M " +
@@ -305,6 +304,46 @@ export function ObjectGraphView({
     }, mode),
     [nodes, graph.networkNames, graph.clusterNames, mode],
   );
+  const svg = useRef(null);
+  const gesture = useRef(null);
+  const moved = useRef(false);
+  const [view,setView] = useState({x:0,y:0,k:1});
+  const [offsets,setOffsets] = useState({});
+  const reset = () => {setView({x:0,y:0,k:1}); setOffsets({});};
+  useEffect(reset,[mode,network,focus,reserve,layout.width,layout.height]);
+  const point = event => new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.current.getScreenCTM().inverse());
+  const zoom = (factor,p={x:layout.width/2,y:layout.height/2}) => setView(v=>{
+    const k = Math.min(5,Math.max(.35,v.k*factor));
+    return {k,x:p.x-(p.x-v.x)*k/v.k,y:p.y-(p.y-v.y)*k/v.k};
+  });
+  useEffect(()=>{
+    const el=svg.current;
+    if(!el) return;
+    const wheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),point(e));};
+    el.addEventListener("wheel",wheel,{passive:false});
+    return ()=>el.removeEventListener("wheel",wheel);
+  },[!!nodes.length]);
+  function startDrag(e) {
+    if(e.button!==0) return;
+    moved.current=false;
+    const key=e.target.closest("[data-node]")?.dataset.node;
+    const p = point(e);
+    gesture.current={p,key,view,base:offsets[key]??{x:0,y:0}};
+    e.target.setPointerCapture(e.pointerId);
+  }
+  function drag(e) {
+    const g=gesture.current;
+    if(!g) return;
+    const p=point(e),x=p.x-g.p.x,y=p.y-g.p.y;
+    if(!moved.current && Math.hypot(x,y)<3)return;
+    moved.current=true;
+    if(g.key) setOffsets(old=>({...old,[g.key]:{x:g.base.x+x/g.view.k,y:g.base.y+y/g.view.k}}));
+    else setView({...g.view,x:g.view.x+x,y:g.view.y+y});
+  }
+  const position = key => {
+    const box=layout.positions.get(key), d=offsets[key];
+    return d ? {...box,x:box.x+d.x,y:box.y+d.y,gutter:null}:box;
+  };
   const activeIds = new Set(selection?.ids ?? []);
   const linksSelected =
     selection?.type === "link" || selection?.type === "edge";
@@ -330,7 +369,7 @@ export function ObjectGraphView({
       ? {
           role: "button",
           tabIndex: 0,
-          onClick: fn,
+          onClick: e=>{if(!e.detail || !moved.current) fn();},
           onKeyDown: (event) => {
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
@@ -393,6 +432,12 @@ export function ObjectGraphView({
             预留设备
           </label>
         )}
+        <div className="zoom-buttons">
+          <button aria-label="缩小" onClick={()=>zoom(.8)}>−</button>
+          <output>{Math.round(view.k*100)}%</output>
+          <button aria-label="放大" onClick={()=>zoom(1.25)}>＋</button>
+          <button onClick={reset}>复位</button>
+        </div>
       </div>
       {focus && (
         <div className="topology-focus">
@@ -406,10 +451,9 @@ export function ObjectGraphView({
         <div className="topology-scroll">
           <svg
             viewBox={"0 0 " + layout.width + " " + layout.height}
-            style={{
-              minWidth:
-                mode === "group" ? Math.min(720, layout.width) : layout.width,
-            }}
+            ref={svg} onPointerDown={startDrag} onPointerMove={drag}
+            onPointerUp={()=>gesture.current=null} onPointerCancel={()=>gesture.current=null}
+            style={{height:"clamp(375px,51vh,610px)",touchAction:"none",userSelect:"none",cursor:"grab"}}
             role={onSelect ? "group" : "img"}
             aria-label="设备与实际连接拓扑"
           >
@@ -428,12 +472,14 @@ export function ObjectGraphView({
               height={layout.height}
               fill={`url(#${pattern})`}
             />
+            <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+
             {layout.lanes.map((lane) => (
               <g key={lane.key}>
-                <text className="topology-network-title" x={lane.x + 16} y="30">
-                  {trim(lane.title, 28)}
+                <text className="topology-network-title" x={lane.x + lane.width/2} textAnchor="middle" y="30">
+                  {trim(lane.title, layout.bridge ? 12 : 19)}
                 </text>
-                {layout.bands.map((band, i) => (
+                {layout.bands.map((band, i) => layout.bridge && !i ? null : (
                   <g key={band}>
                     <rect
                       x={lane.x}
@@ -448,15 +494,15 @@ export function ObjectGraphView({
                       x={lane.x + 15}
                       y={layout.y[i] + 13}
                     >
-                      {band === "end" ? "计算 / 存储节点" : TIER[band]}
+                      {band === "end" ? "节点" : TIER[band]}
                     </text>
                   </g>
                 ))}
               </g>
             ))}
             {edges.map((edge) => {
-              const a = layout.positions.get(edge.a),
-                b = layout.positions.get(edge.b);
+              const a = position(edge.a),
+                b = position(edge.b);
               const hot = selectedEdges.has(edge.key);
               return (
                 <g
@@ -483,7 +529,7 @@ export function ObjectGraphView({
                   <title>
                     {edge.interCluster ? "跨集群 · " : ""}
                     {edge.ids.length} 条链路 · {edge.capacity} Gbps
-                    {edge.up ? "" : " · 预留"}
+                    {edge.distance ? " · "+edge.distance+" km" : ""}{edge.up ? "" : " · 预留"}
                   </title>
                   <path
                     d={edgePath(a, b)}
@@ -498,7 +544,15 @@ export function ObjectGraphView({
                     strokeDasharray={edge.up ? undefined : "5 5"}
                     pointerEvents="none"
                   />
-                  {edge.interCluster && mode === "group" && (
+                  {mode === "group" && layout.bands.includes("core") && a.y !== b.y && edges.length <= 10 && (
+                    <g transform={`translate(${(a.x + b.x) / 2}, ${(a.y + b.y) / 2})`}>
+                      <rect x={edge.distance?-53:-32} y="-10" width={edge.distance?106:64} height="19" rx="6" fill="#fff" stroke="#bdd3e3"/>
+                      <text y="3" textAnchor="middle" className="topology-inter-cluster-label">
+                        {edge.up && edge.rate ? edge.up+"×"+edge.rate+"G" : edge.capacity+"G"}{edge.distance ? " · "+edge.distance+" km" : ""}
+                      </text>
+                    </g>
+                  )}
+                  {edge.interCluster && mode === "group" && a.y === b.y && (
                     <g transform={`translate(${(a.x + b.x) / 2}, ${Math.min(a.y - a.h / 2, b.y - b.h / 2) - 19})`}>
                       <rect className="topology-inter-cluster-chip" x="-86" y="-13" width="172" height="22" rx="6" />
                       <text className="topology-inter-cluster-label" y="2" textAnchor="middle">
@@ -510,7 +564,7 @@ export function ObjectGraphView({
               );
             })}
             {nodes.map((node) => {
-              const { x, y, w, h } = layout.positions.get(node.key);
+              const { x, y, w, h } = position(node.key);
               const [ink, background, border] = SWATCHES[node.type];
               const selected = selectedNodes.has(node.key);
               const duplicate =
@@ -523,7 +577,7 @@ export function ObjectGraphView({
                   ? node.model
                   : duplicate
                     ? count + " · " + node.model
-                    : count;
+                    : node.type==="C" ? node.model+" · "+node.count+" 台" : count;
               return (
                 <g
                   key={node.key}
@@ -538,7 +592,7 @@ export function ObjectGraphView({
                   aria-label={
                     (mode === "group" ? "分组 " : "设备 ") + node.title
                   }
-                  data-tier={node.type}
+                  data-node={node.key} data-tier={node.type}
                   className={"topology-node" + (selected ? " selected" : "")}
                   opacity={node.count ? 1 : 0.62}
                 >
@@ -566,7 +620,7 @@ export function ObjectGraphView({
                   />
                   <path
                     d={
-                      node.type === "spine" || node.type === "leaf"
+                      ["core","spine","leaf"].includes(node.type)
                         ? "M 4 7 h11 M 4 12 h11 M 7 5 v4 M 12 10 v4"
                         : "M 5 6 h9 v7 H5 Z M 7 15 h5"
                     }
@@ -591,7 +645,7 @@ export function ObjectGraphView({
                   </text>
                   <text
                     x={x - w / 2 + 10}
-                    y={y + h / 2 - 11}
+                    y={y + h / 2 - (h === 50 ? 7 : 11)}
                     className="topology-card-note"
                   >
                     {trim(note, mode === "group" ? 20 : 17)}
@@ -599,6 +653,7 @@ export function ObjectGraphView({
                 </g>
               );
             })}
+            </g>
           </svg>
         </div>
       ) : (

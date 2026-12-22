@@ -8,9 +8,8 @@ import {
   Upload as ExportIcon,
   X,
 } from "lucide-react";
-import { objectDimensions, applyObjectChanges, objectResourceUsage } from "./topology-model.js";
-import { validateBatchValue } from "./topology-batch.js";
-import { OBJECT_SHEETS, writeObjectWorkbook } from "./topology-io.js";
+
+import { writeObjectWorkbook } from "./topology-io.js";
 import {
   ObjectGraphView,
   deviceGroupKey,
@@ -19,6 +18,7 @@ import {
 } from "./topology-view.jsx";
 import { TopologyInspector } from "./topology-inspector.jsx";
 
+import { CardBindings } from "./experiments.jsx";
 const titles = {
   clusters: "集群",
   networks: "物理网络",
@@ -45,7 +45,7 @@ export function resourceUsageLabels(usage, showInventory = false) {
     }),
     `计算节点 ${usage.computeNodes} 台`,
     ...(usage.storageNodes ? [`存储节点 ${usage.storageNodes} 台`] : []),
-    `交换机 ${usage.switches} 台（${usage.leaves} Leaf / ${usage.spines} Spine）`,
+    `交换机 ${usage.switches} 台（${usage.leaves} Leaf / ${usage.spines} Spine${usage.cores ? " / "+usage.cores+" Core" : ""}）`,
     ...(usage.uplinks ? [`上联 ${usage.uplinks} 条 / ${usage.uplinkGbps} Gbps`] : []),
     ...(usage.interconnects ? [`跨集群 ${usage.interconnects * 2} 端口 / ${usage.interconnectGbps} Gbps`] : []),
   ];
@@ -53,24 +53,16 @@ export function resourceUsageLabels(usage, showInventory = false) {
 
 function objectColumns(section, graph, model) {
   const name = (key) => graph.clusterNames[key] ?? key ?? "共享";
-  const port = (id) => model.ports.find((item) => item.id === id);
-  const rate = (id) => {
-    const p = port(id);
-    return (
-      p.maxGbps ??
-      model.models.find(
-        (spec) =>
-          spec.id === model.devices.find((item) => item.id === p.device).model,
-      ).maxGbps
-    );
-  };
+  const rate = id => graph.portRates[id];
   const profiles = {
     clusters: [
       ["编号", (r) => r.id],
       ["名称", (r) => r.name],
       ["计算节点", (r) => graph.planes[r.id].C.length],
+      ...(model.models.some(m=>m.kind==="storage") ? [
       ["可访问存储", (r) => graph.planes[r.id].S.length],
       ["可访问容量", (r) => graph.capacities[r.id] + " PB"],
+      ] : []),
     ],
     networks: [
       ["编号", (r) => r.id],
@@ -80,6 +72,7 @@ function objectColumns(section, graph, model) {
     models: [
       ["编号", (r) => r.id],
       ["型号", (r) => r.name],
+      ...(model.models.some(m=>m.cardModel) ? [["卡型", r=>r.cardModel??"—"]] : []),
       [
         "类型",
         (r) =>
@@ -122,6 +115,7 @@ function objectColumns(section, graph, model) {
       ["B 端口", (r) => r.b],
       ["网络", (r) => graph.networkNames[r.network] ?? r.network ?? "默认网络"],
       ["速率", (r) => r.gbps + " Gbps"],
+      ["线长 / 传播", r=>(r.lengthKm??0)+" km / "+Number(graph.links.find(l=>l.id===r.id)?.propagationUs?.toFixed(4)??0)+" μs"],
       ["启用", (r) => visible(r)],
     ],
     pools: [
@@ -196,15 +190,17 @@ function GroupView({ graph, onSelect }) {
         </table>
       </div>
       {!groups.size && (
-        <div className="panel-body object-note">请导入设备或编辑拓扑对象。</div>
+        <div className="panel-body object-note">请导入设备或编辑 JSON。</div>
       )}
     </section>
   );
 }
 
 export function ObjectResources({
+  constraints,
   project,
   graph,
+  scene,
   adopt,
   patch,
   notify,
@@ -226,8 +222,11 @@ export function ObjectResources({
   const [error, setError] = useState("");
   const { model } = project.config;
   const dimensions = useMemo(
-    () => objectDimensions(project.config, project.search),
-    [project.config, project.search],
+    () => scene.dimensions.map(d => {
+      const setting = project.search.object?.[d.key];
+      return {...d, enabled: !!setting?.enabled, values: setting?.values ?? d.values};
+    }),
+    [scene, project.search],
   );
   const rows = (model[section] ?? []).filter(
     (row) =>
@@ -255,23 +254,16 @@ export function ObjectResources({
     setFocus(next);
     setGraphMode("device");
   }
-  function updateBaseline(item, raw) {
+  async function updateBaseline(item, raw) {
     try {
-      let value;
-      if (item.field === "enabled") value = raw === "启用";
-      else if (item.kind === "attachment-distribution") value = raw.trim();
-      else value = raw.trim() ? Number(raw) : NaN;
-      if (
-        item.collection === "batchRules" &&
-        !validateBatchValue(model, item, value)
-      )
-        throw Error(item.name + "超出分组范围");
-      if (item.field === "gbps" && (!Number.isFinite(value) || value <= 0))
-        throw Error("请输入大于零的链路速率");
-      const config = applyObjectChanges(project.config, [
-        { collection: item.collection, id: item.id, field: item.field, value },
-      ]);
-      adopt(config.model);
+      let value = raw.trim();
+      if (!value) throw Error("请输入有效值");
+      if (item.field === "enabled") value = value === "启用";
+      else if (item.field !== "ratio" && item.kind !== "attachment-distribution") value = Number(value);
+      const changes = item.collection === "bundles"
+        ? item.ids.map(id => ({collection:"links",id,field:"lengthKm",value}))
+        : [{collection:item.collection,id:item.id,field:item.field,value}];
+      await adopt(model, {}, changes);
       return true;
     } catch (error) {
       notify(error.message, "error");
@@ -300,8 +292,8 @@ export function ObjectResources({
           <p>按对象管理集群、异构设备、端口、链路和共享资源池。</p>
         </div>
         <div className="actions">
-          <button className="btn" onClick={evaluate}>
-            进入评估工作台 <ArrowRight size={15} />
+          <button className="btn primary" onClick={evaluate}>
+            评估工作台 <ArrowRight size={15} />
           </button>
           <label className="btn">
             <ImportIcon size={15} aria-hidden="true" />
@@ -315,29 +307,33 @@ export function ObjectResources({
             />
           </label>
           <button
-            className="btn primary"
+            className="btn"
             onClick={() => {
               setError("");
               setDraft(JSON.stringify(model, null, 2));
             }}
           >
             <Braces size={15} />
-            编辑拓扑对象
+            编辑 JSON
           </button>
         </div>
       </div>
       <section className="panel resource-usage">
+        <div>
           <div className="panel-head">
             <div>
               <h2>资源占用</h2>
-              <p>按已启用设备和链路统计。计算卡显示部署占用 / 可用卡数，带宽按单向速率合计。</p>
+              <p>已部署 / 可用卡数，链路带宽按单向速率合计。</p>
             </div>
           </div>
+          <CardBindings model={model} adopt={m=>adopt(m).catch(e=>notify(e.message,"error"))}/>
           <div className="panel-body resource-usage-values">
-            {resourceUsageLabels(objectResourceUsage(graph), true).map((label) => (
+            {resourceUsageLabels(scene.resources, true).map((label) => (
               <strong key={label}>{label}</strong>
             ))}
           </div>
+        </div>
+        {constraints}
       </section>
       <div className="topology-workspace" ref={workspace}>
         <section className="panel topology-stage">
@@ -348,7 +344,7 @@ export function ObjectResources({
                 网络拓扑
               </h2>
               <p>
-                按 Spine、Leaf 和计算 / 存储节点分层。点选对象查看可调配置。
+                拖动节点或画布，滚轮缩放。点选对象查看配置。
               </p>
             </div>
             <div className="actions">
@@ -536,11 +532,11 @@ export function ObjectResources({
             className="modal object-editor"
             role="dialog"
             aria-modal="true"
-            aria-label="编辑拓扑对象"
+            aria-label="编辑 JSON"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="modal-header">
-              <h2>编辑拓扑对象</h2>
+              <h2>编辑 JSON</h2>
               <button
                 className="icon-btn"
                 aria-label="关闭"
@@ -570,9 +566,9 @@ export function ObjectResources({
               <div className="actions end">
                 <button
                   className="btn primary"
-                  onClick={() => {
+                  onClick={async () => {
                     try {
-                      adopt(JSON.parse(draft));
+                      await adopt(JSON.parse(draft));
                       setDraft(null);
                     } catch (e) {
                       setError(e.message);

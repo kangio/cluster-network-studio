@@ -8,7 +8,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 
-const labels = { enabled: "启用状态", gbps: "链路速率" };
+
+const labels = { lengthKm:"线缆长度", enabled: "启用状态", gbps: "链路速率" };
 const status = (value) => (value === false ? "停用" : "启用");
 
 const dimensionLabel = (item) => item.name ?? labels[item.field];
@@ -17,7 +18,7 @@ function DimensionCard({ item, edit, update, groupScope }) {
   const [draft, setDraft] = useState(null);
   const current =
     item.field === "enabled" ? status(item.current) : String(item.current);
-  const value = draft ?? current;
+  const value = draft ?? (item.field==="ratio" && item.current==null ? "" : current);
   const title = dimensionLabel(item);
   return (
     <div className="inspector-dimension">
@@ -26,8 +27,15 @@ function DimensionCard({ item, edit, update, groupScope }) {
         {groupScope && <span className="badge gray">分组规则</span>}
       </div>
       {groupScope && <div className="dimension-scope">{groupScope}</div>}
+      {item.sides?.map(side=><div key={side.id} className="dimension-scope">{side.label}</div>)}
+      {item.field==="ratio" && <div className="dimension-scope">{item.side?"仅调整本台 Spine 的上联端口":"按各 Spine 下联 / Core 上联带宽联动调整。点选 Spine 可单独配置。"}</div>}
       {item.kind === "instance-count" && (
-        <div className="dimension-scope">{item.cardsPerInstance} 卡 / 实例</div>
+        <label className="dimension-scope">每实例 {item.cardsPerInstance} 卡，分布在
+          <select aria-label={title+"每实例节点数"} value={item.hostsPerInstance}
+            onChange={e=>update({...item,field:"hostsPerInstance"},e.target.value)}>
+            {item.hostOptions.map(n=><option key={n} value={n}>{n} 台</option>)}
+          </select>
+        </label>
       )}
       <div className="inspector-baseline">
         {item.field === "enabled" ? (
@@ -47,18 +55,20 @@ function DimensionCard({ item, edit, update, groupScope }) {
           />
         )}
         {item.field === "gbps" && <span>Gbps</span>}
+        {item.field === "ratio" && <span>∶ 1</span>}
+        {item.field === "lengthKm" && <span>km</span>}
         <button
           type="button"
           className="btn"
-          disabled={value === current}
-          onClick={() => {
-            if (update(item, value)) setDraft(null);
+          disabled={!value || value === current}
+          onClick={async () => {
+            if (await update(item, value)) setDraft(null);
           }}
         >
-          应用基线
+          应用
         </button>
       </div>
-      <label className="inspector-toggle">
+      {item.collection!=="bundles" && <label className="inspector-toggle">
         <input
           type="checkbox"
           aria-label={"允许调整 " + (item.name ?? item.id + " " + title)}
@@ -66,8 +76,8 @@ function DimensionCard({ item, edit, update, groupScope }) {
           onChange={(event) => edit(item, { enabled: event.target.checked })}
         />
         <span className="toggle-track" />
-        <span>允许调整</span>
-      </label>
+        <span>加入寻优</span>
+      </label>}
       {item.enabled && (
         <label className="field inspector-candidates">
           <span>候选值 · 逗号分隔</span>
@@ -95,7 +105,7 @@ function scopeOf(selection, graph, model, dimensions) {
       devices: [],
       links: [],
       exact: [],
-      rules: dimensions.filter((item) => item.collection === "batchRules"),
+      rules: dimensions.filter((item) => ["core","batchRules"].includes(item.collection) && (!item.side || item.enabled)),
     };
   const ids = new Set(selection.ids);
   const byLink = selection.type === "link" || selection.type === "edge";
@@ -110,7 +120,7 @@ function scopeOf(selection, graph, model, dimensions) {
       devices: [],
       links: [],
       exact: [],
-      rules: dimensions.filter((item) => item.collection === "batchRules"),
+      rules: dimensions.filter((item) => ["core","batchRules"].includes(item.collection) && (!item.side || item.enabled)),
     };
   const groupIds = new Set(
     devices.map((device) => device.group).filter(Boolean),
@@ -152,7 +162,7 @@ function scopeOf(selection, graph, model, dimensions) {
     links,
     exact,
     rules: dimensions.filter(
-      (item) => item.collection === "batchRules" && ruleIds.has(item.id),
+      (item) => item.collection === "core" ? (item.side ? !byLink && ids.has(item.side) : item.links.some(id=>linkIds.has(id))) : item.collection === "batchRules" && ruleIds.has(item.id),
     ),
   };
 }
@@ -190,6 +200,15 @@ export function TopologyInspector({
       </button>
     ) : null;
   const list = scope.links.slice(0, 24);
+  const bundle=useMemo(()=>{
+    if(chosen?.type!=="edge" || !scope.links.length)return null;
+    const pair=l=>JSON.stringify([l.network,...[l.a,l.b].sort()]);
+    const pairs=new Set(scope.links.map(pair));
+    const cables=graph.links.filter(l=>pairs.has(pair(l)));
+    const lengths=new Set(cables.map(l=>l.lengthKm));
+    return {field:"lengthKm",collection:"bundles",name:"批量线长 · 共 "+cables.length+" 条（含预留）",
+      current:lengths.size===1?cables[0].lengthKm:"",ids:cables.map(l=>l.id)};
+  },[graph,chosen,scope]);
   const ruleScopes = new Map(
     (model.batchRules ?? []).map((rule) => [
       rule.id,
@@ -204,7 +223,7 @@ export function TopologyInspector({
             <SlidersHorizontal size={16} />
             对象属性
           </h2>
-          <p>基线和候选范围分别保存</p>
+          <p>修改后点应用，或设置寻优范围</p>
         </div>
         {!!chosen && (
           <button
@@ -258,6 +277,7 @@ export function TopologyInspector({
             </dd>
             <dt>速率</dt>
             <dd>{singleLink.gbps} Gbps</dd>
+            <dt>单向传播</dt><dd>{Number((singleLink.propagationUs).toFixed(4))} μs</dd>
             <dt>状态</dt>
             <dd>{singleLink.down ? "停用或未接通" : "启用"}</dd>
           </dl>
@@ -335,7 +355,7 @@ export function TopologyInspector({
                 <span>
                   <b>{link.id}</b>
                   <small>
-                    {link.aPort} ↔ {link.bPort} · {link.gbps}G
+                    {link.aPort} ↔ {link.bPort} · {link.gbps}G · {link.lengthKm} km
                     {link.down ? " · 停用" : ""}
                   </small>
                 </span>
@@ -359,6 +379,7 @@ export function TopologyInspector({
           </div>
         ) : (
           <div className="inspector-rules">
+            {bundle && <DimensionCard item={bundle} update={update} edit={edit}/>}
             {scope.exact.map((item) => (
               <DimensionCard
                 key={item.key}
@@ -382,7 +403,7 @@ export function TopologyInspector({
                 groupScope={ruleScopes.get(item.id)}
               />
             ))}
-            {!scope.exact.length && !scope.rules.length && (
+            {!bundle && !scope.exact.length && !scope.rules.length && (
               <div className="inspector-empty">
                 此对象暂无直接可调项。
                 {chosen && scope.links.length
