@@ -24,7 +24,7 @@ export function Attribution({result,onPick,select}) {
   const incomplete=Object.entries(attribution.incomplete);
   const pathButtons=path=><div className="trace-path">{path.map(k=><button key={k} onClick={()=>onPick(result.links.find(l=>l.id===k))}>{k}</button>)}</div>;
   return <section className="panel request-trace attribution">
-    <div className="panel-head"><h2>端到端瓶颈归因</h2>
+    <div className="panel-head"><h2>P99 请求耗时分解</h2>
       {result.service.profiles.length>1 && <div className="window-controls">
         <select aria-label="归因服务" value={scope} onChange={e=>setScope(e.target.value)}>
           <option value="">全部请求</option>

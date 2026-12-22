@@ -5,6 +5,27 @@ export const faultKey = target => target.type + "/" + target.id;
 export const MAX_FAULT_TARGETS = 8;
 export const selectedDimensions = search => Object.values(search?.object ?? {}).filter(d => d.enabled);
 
+export function evaluationMode(search, selectedPlan) {
+  const dimensionCount = selectedDimensions(search).length;
+  return { dimensionCount, searching: !selectedPlan && dimensionCount > 0 };
+}
+
+// Never pair a candidate ranking with metrics from another run.
+export function evaluationResult(latest, plan, searching, analysis) {
+  if (!searching) return latest && latest.plan === plan && !latest.searchTime ? latest : null;
+  if (!analysis?.result.baseline) return null;
+  if (latest?.searchTime === analysis.time) return latest;
+  return {
+    time: analysis.time,
+    input: analysis.input,
+    fault: false,
+    label: "项目基线",
+    result: analysis.result.baseline,
+    faultResults: analysis.result.baselineFaultResults,
+    partial: true,
+  };
+}
+
 function failure(body) {
   if (typeof body.detail === "string") return body.detail;
   const issues = body.data ?? body.detail;

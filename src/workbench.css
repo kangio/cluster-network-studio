@@ -67,3 +67,41 @@
 .deployment-readout {font-size:12px;color:#51637c}
 .service-details > .form-top {align-items:center}
 @media(max-width:1000px){.resource-usage{grid-template-columns:1fr}.network-limits{border-left:0;border-top:1px solid var(--line)}}
+
+#evaluation-diagnostics {
+  scroll-margin-top: 76px;
+  margin: 22px 0 6px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 16px;
+}
+.result-views {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.result-views button {
+  padding: 10px 0;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.result-views button[aria-pressed=true], .result-views button:hover {
+  color: var(--blue);
+  border-bottom-color: currentColor;
+}
+.result-views + .metrics .metric-label { font-size: 12px; }
+.result-views + .metrics .metric-help { font-size: 11px; }
+.evaluation-control-title { flex-wrap: wrap; }
+.candidates .candidate-resources {
+  min-width: 170px;
+  max-width: 360px;
+  white-space: normal;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.candidates .object-changes { min-width: 140px; }
+.recommend > div:first-child { flex-wrap: wrap; font-size: 13px; color: #12634f; }

@@ -47,7 +47,7 @@ import {
   Zap,
 } from "lucide-react";
 import seed from "./demo.json";
-import { clone, selectedDimensions, faultKey, MAX_FAULT_TARGETS, usesEvents, planningApi } from "./planning.js";
+import { clone, evaluationMode, evaluationResult, faultKey, MAX_FAULT_TARGETS, usesEvents, planningApi } from "./planning.js";
 import { useTopology } from "./use-topology.js";
 import { normalizeNetworkData, normalizeMatrix } from "./network-format.js";
 import { serviceProfile } from "./service.js";
@@ -61,11 +61,12 @@ import {
 import {
   ObjectResources,
   ObjectGraphView,
-  ObjectHeatmap,
   resourceUsageLabels,
 } from "./object-resources.jsx";
 import "./style.css";
 import "./workbench.css";
+import { NetworkReplay } from "./network-replay.jsx";
+import { heatColor } from "./replay.js";
 import { labels as costLabels } from "./attribution.jsx";
 import { RequestTrace } from "./request-trace.jsx";
 import dualInput from "./dual-pool.json";
@@ -137,7 +138,7 @@ const snapshot = (p, config = p.config) => ({
 });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const withoutFaults = ({ faults, ...input }) => input;
-const colors = ["#2866ed", "#12a795", "#eea03c", "#835ce7", "#ee696f"];
+
 const DEFAULT_DISPLAY = {
   domains: { D01: "网络域 01", D02: "网络域 02" },
   assigned: "沿用",
@@ -315,12 +316,12 @@ function Field({
     </label>
   );
 }
-function Select({ label, value, onChange, options }) {
+function Select({ label, value, onChange, options, disabled }) {
   return (
     <label className="field">
       <span>{label}</span>
       <div className="select">
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <select disabled={disabled} value={value} onChange={(e) => onChange(e.target.value)}>
           {options.map((o) => (
             <option
               key={Array.isArray(o) ? o[0] : o}
@@ -423,305 +424,6 @@ function Modal({ title, close, children, className = "" }) {
   );
 }
 
-function Timeline({ result, hot }) {
-  const [mode, setMode] = useState("util");
-  const [pointer, setPointer] = useState(null);
-  const rows = result.series;
-  const lines =
-    mode === "util"
-      ? hot.map((l, i) => ({
-          name: hot.filter(x => shortLink(x) === shortLink(l)).length > 1 ? l.id : shortLink(l),
-          values: l.series,
-          color: colors[i],
-        }))
-      : [
-          {
-            name:
-              mode === "rate"
-                ? "传输速率"
-                : mode === "latency"
-                  ? "当步完成消息 P99"
-                  : "全网待传量",
-            values: rows.map((r) => r[mode]),
-            color: colors[0],
-          },
-        ];
-  const top =
-    mode === "util"
-      ? 100
-      : Math.max(1, Math.ceil(Math.max(...lines[0].values) / 4) * 4);
-  const W = 680,
-    H = 223,
-    x0 = 49,
-    y0 = 14,
-    w = 611,
-    h = 171;
-  const index =
-    pointer == null ? null : Math.min(rows.length - 1, Math.max(0, pointer));
-  const x = (i) => x0 + (i * w) / Math.max(1, rows.length - 1);
-  const y = (n) => y0 + h * (1 - n / top);
-  const points = (line) =>
-    line.values
-      .flatMap((n, i) =>
-        n == null ? [] : [x(i).toFixed(1) + "," + y(n).toFixed(1)],
-      )
-      .join(" ");
-  const units = { util: "%", rate: " GB/s", queue: " MB", latency: " ms" };
-  return (
-    <Panel
-      title="带宽与时延时序"
-      sub={result.engine ? "50 ms 窗口均值，按单向带宽统计" : "按仿真时间观察热点链路、消息完成时延与积压"}
-      action={
-        <div className="segmented">
-          {[
-            ["util", "链路利用率"],
-            ["rate", "传输速率"],
-            ["latency", "P99 时延"],
-            ["queue", "待传量"],
-          ].map(([key, label]) => (
-            <button
-              key={key}
-              className={mode === key ? "selected" : ""}
-              onClick={() => {
-                setMode(key);
-                setPointer(null);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      }
-    >
-      <div className="chart-wrap">
-        <svg
-          viewBox={`0 0 ${W} ${H}`}
-          role="img"
-          aria-label="随时间变化的仿真指标折线图"
-          onMouseLeave={() => setPointer(null)}
-          onMouseMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const a = ((e.clientX - rect.left) * W) / rect.width;
-            setPointer(Math.round(((a - x0) * (rows.length - 1)) / w));
-          }}
-        >
-          <defs>
-            <linearGradient id="timeline-fill" x1="0" x2="0" y1="0" y2="1">
-              <stop stopColor="#3b76ff" stopOpacity=".20" />
-              <stop offset="1" stopColor="#3b76ff" stopOpacity=".015" />
-            </linearGradient>
-          </defs>
-          {[0, 1, 2, 3, 4].map((i) => (
-            <g key={i}>
-              <line
-                x1={x0}
-                x2={x0 + w}
-                y1={y((top * i) / 4)}
-                y2={y((top * i) / 4)}
-                stroke="#e8edf5"
-                strokeDasharray={i ? "4 4" : undefined}
-              />
-              <text x={x0 - 8} y={y((top * i) / 4) + 4} textAnchor="end">
-                {format((top * i) / 4, 0)}
-                {mode === "util" ? "%" : ""}
-              </text>
-            </g>
-          ))}
-          {[0, 1, 2, 3, 4, 5, 6].map((i) => (
-            <text key={i} x={x0 + (w * i) / 6} y="207" textAnchor="middle">
-              {format(((rows.at(-1)?.t || 0) * i) / 6, 0)} ms
-            </text>
-          ))}
-          {lines[0] && mode !== "latency" && (
-            <polygon
-              fill="url(#timeline-fill)"
-              points={`${x0},${y(0)} ${points(lines[0])} ${x0 + w},${y(0)}`}
-            />
-          )}
-          {lines.map((line) => (
-            <polyline
-              key={line.name}
-              points={points(line)}
-              fill="none"
-              stroke={line.color}
-              strokeWidth="2"
-              strokeLinejoin="round"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {index != null && rows[index] && (
-            <g>
-              <line
-                x1={x(index)}
-                x2={x(index)}
-                y1={y0}
-                y2={y0 + h}
-                stroke="#7b8ba6"
-                strokeDasharray="4 4"
-              />
-              {lines
-                .filter((line) => line.values[index] != null)
-                .map((line) => (
-                  <circle
-                    key={line.name}
-                    cx={x(index)}
-                    cy={y(line.values[index])}
-                    r="4"
-                    fill={line.color}
-                    stroke="white"
-                  />
-                ))}
-            </g>
-          )}
-        </svg>
-        {index != null && rows[index] && (
-          <div className="chart-tooltip">
-            <strong>{rows[index].t} ms</strong>
-            {lines.map((line) => (
-              <div key={line.name}>
-                {line.name}
-                <b>
-                  {format(line.values[index])}
-                  {units[mode]}
-                </b>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="legend">
-        {lines.map((l) => (
-          <span key={l.name}>
-            <i style={{ background: l.color }} />
-            {l.name}
-          </span>
-        ))}
-      </div>
-    </Panel>
-  );
-}
-const shortLink = (l) =>
-  l.a.replace(/^D0[12]-/, "") + " ↔ " + l.b.replace(/^D0[12]-/, "");
-const heatColor = (n) =>
-  n >= 90
-    ? "#ed655c"
-    : n >= 75
-      ? "#f29a54"
-      : n >= 55
-        ? "#f7bd68"
-        : n >= 35
-          ? "#6ea2f4"
-          : n >= 15
-            ? "#a8c8ff"
-            : n > 0
-              ? "#d6e6ff"
-              : "#edf2fa";
-function Heatmap({ result, onPick }) {
-  const names = useProjectNames();
-  const [domain, setDomain] = useState("D02");
-  const [kind, setKind] = useState("上联");
-  const links = result.links.filter(
-    (l) => l.plane === domain && l.type === kind,
-  );
-  const leafIds = [
-    ...new Set(
-      links.map((l) =>
-        kind === "上联" ? l.a : [l.a, l.b].find((x) => /-[CS]L/.test(x)),
-      ),
-    ),
-  ].sort();
-  const cols =
-    kind === "上联" ? [...new Set(links.map((l) => l.b))].sort() : ["端点接入"];
-  const map = new Map(
-    links.map((l) => [
-      (kind === "上联" ? l.a : [l.a, l.b].find((x) => /-[CS]L/.test(x))) +
-        "|" +
-        (kind === "上联" ? l.b : "端点接入"),
-      l,
-    ]),
-  );
-  if (result.objectModel)
-    return <ObjectHeatmap result={result} onPick={onPick} />;
-  return (
-    <Panel
-      title="网络负载热力图"
-      sub="各链路在本次仿真中的峰值利用率"
-      action={
-        <div className="heat-select">
-          <select
-            aria-label="热力图网络域"
-            value={domain}
-            onChange={(e) => setDomain(e.target.value)}
-          >
-            {Object.keys(result.domains).map((id) => (
-              <option key={id} value={id}>
-                {names.domain(id)}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="链路类型"
-            value={kind}
-            onChange={(e) => setKind(e.target.value)}
-          >
-            <option>上联</option>
-            <option>接入</option>
-          </select>
-        </div>
-      }
-    >
-      <div className="heat-scroll">
-        <div
-          className="heat-grid"
-          style={{
-            gridTemplateColumns: `44px repeat(${cols.length}, minmax(15px, 1fr))`,
-          }}
-        >
-          <span />
-          {cols.map((c) => (
-            <span key={c} className="heat-axis">
-              {c.replace(domain + "-", "")}
-            </span>
-          ))}
-          {leafIds.map((leaf) => (
-            <React.Fragment key={leaf}>
-              <span className="heat-axis row-axis">{leaf.split("-")[1]}</span>
-              {cols.map((col) => {
-                const l = map.get(leaf + "|" + col);
-                return l ? (
-                  <button
-                    key={col}
-                    className={"heat-cell " + (l.down ? "down" : "")}
-                    title={
-                      l.a +
-                      " ↔ " +
-                      l.b +
-                      " · " +
-                      (l.down ? "故障" : l.peak + "%")
-                    }
-                    aria-label={l.a + " 到 " + l.b + " " + l.peak + "%"}
-                    style={{ background: heatColor(l.peak) }}
-                    onClick={() => onPick(l)}
-                  />
-                ) : (
-                  <span key={col} className="heat-cell absent" />
-                );
-              })}
-            </React.Fragment>
-          ))}
-        </div>
-      </div>
-      <div className="heat-legend">
-        <span>低负载</span>
-        {[0, 18, 40, 60, 80, 98].map((n) => (
-          <i key={n} style={{ background: heatColor(n) }} />
-        ))}
-        <span>饱和</span>
-        <span className="legend-hint">点击查看链路</span>
-      </div>
-    </Panel>
-  );
-}
 function Metrics({ result }) {
   const metrics = [
     [
@@ -730,7 +432,7 @@ function Metrics({ result }) {
       "%",
       Activity,
       result.engine ? "50 ms 窗口 · 单向峰值" : "峰值 · 单向最大利用率",
-      result.checks.find((x) => x.key === "util").pass ? "blue" : "amber",
+      result.checks.find((x) => x.key === "util")?.pass === false ? "amber" : "blue",
     ],
     [
       "P99 通信完成时延",
@@ -743,7 +445,7 @@ function Metrics({ result }) {
         : "blue",
     ],
     [
-      "有效吞吐",
+      result.engine ? "KV 有效吞吐" : "网络有效吞吐",
       result.throughput,
       "GB/s",
       Zap,
@@ -776,15 +478,12 @@ function Metrics({ result }) {
     </div>
   );
 }
-function Diagnostics({ result, onPick, comparison }) {
-  const names = useProjectNames();
+function NetworkDiagnostics({ result, onPick, comparison }) {
   const hot = result.links.filter((l) => l.peak > 0).slice(0, 6);
-  const dom = result.domains;
   return (
-    <>
       <div className="diagnostic-grid">
         <Panel
-          title="热点链路排行"
+          title="全程热点链路排行"
           sub="按峰值利用率排序，支持查看流量归因"
           icon={ListFilter}
         >
@@ -809,7 +508,7 @@ function Diagnostics({ result, onPick, comparison }) {
                     </td>
                     <td>
                       <button className="text-button" onClick={() => onPick(l)}>
-                        {l.a} ↔ {l.b}
+                        {l.id} · {l.a} ↔ {l.b}
                       </button>
                     </td>
                     <td>{l.type}</td>
@@ -832,8 +531,8 @@ function Diagnostics({ result, onPick, comparison }) {
           </div>
         </Panel>
         <Panel
-          title="瓶颈诊断"
-          sub="根据未完成流量遇到的资源饱和情况归因"
+          title="全网资源竞争"
+          sub={result.engine ? "统计整个仿真期间的带宽竞争" : "统计未完成流量遇到的网络与存储资源饱和情况"}
           icon={TriangleAlert}
         >
           <div className="diagnosis">
@@ -845,7 +544,7 @@ function Diagnostics({ result, onPick, comparison }) {
                     ? "存储侧竞争更显著"
                     : result.networkPressure
                       ? "网络侧竞争更显著"
-                      : "未观测到持续资源竞争"}
+                      : "未观测到资源竞争"}
                 </strong>
                 <p>
                   {result.engine ? "带宽共享导致的额外耗时合计 "+format(result.networkPressure,3)+" ms" : "网络 "+format(result.networkPressure,0)+" · 存储 "+format(result.storagePressure,0)+" 消息·ms（可重叠）"}
@@ -901,12 +600,18 @@ function Diagnostics({ result, onPick, comparison }) {
           </div>
         </Panel>
       </div>
+  );
+}
+
+function ConstraintChecks({ result }) {
+  const names = useProjectNames();
+  return (
       <Panel
-        title="约束校验"
+        title="性能约束明细"
         icon={ShieldCheck}
       >
         {!result.service?.profiles.every(p=>p.deployment) && <div className="domain-cards">
-          {Object.entries(dom).map(([name, d]) => (
+          {Object.entries(result.domains).map(([name, d]) => (
             <div key={name}>
               <Badge>{names.domain(name)}</Badge>
               <span>
@@ -957,7 +662,6 @@ function Diagnostics({ result, onPick, comparison }) {
           </table>
         </div>
       </Panel>
-    </>
   );
 }
 
@@ -1151,11 +855,60 @@ function FaultResults({ results, normal }) {
   );
 }
 
+function ResultDetails({ entry, comparison, onPick, onBaselineDetail, busy }) {
+  const names = useProjectNames();
+  const [view, setView] = useState("性能概览");
+  const data = entry.result;
+  const views = ["性能概览", "瓶颈诊断"];
+  if (data.timeline) views.push("请求时序");
+  return (
+    <>
+      <div className="result-views" role="group" aria-label="结果明细">
+        {views.map(label => (
+          <button key={label} aria-pressed={view === label} onClick={() => setView(label)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {view === "性能概览" ? (
+        <>
+          <Metrics result={data} />
+          {data.service && <ServiceMetrics service={data.service} names={names} />}
+          <ConstraintChecks result={data} />
+          <FaultResults results={entry.faultResults} normal={data} />
+        </>
+      ) : entry.partial ? (
+        <Panel title="基线诊断">
+          <Empty title="当前仅保存了基线指标" detail="重新计算这次寻优的基线，查看时序和链路明细。">
+            <Btn onClick={onBaselineDetail} disabled={busy}>生成基线明细</Btn>
+          </Empty>
+        </Panel>
+      ) : (
+        <>
+          {data.timeline && (
+            <RequestTrace Modal={Modal} result={data} onPick={onPick} showWindow={view === "请求时序"} />
+          )}
+          {view === "瓶颈诊断" && (
+            <>
+              <NetworkReplay entry={entry} onPick={onPick} />
+              <NetworkDiagnostics
+                result={data}
+                onPick={onPick}
+                comparison={comparison}
+              />
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 function SimPage({
   project,
   run,
   task,
-  result,
+  result: latest,
   plan,
   setPlan,
   selectedFaults,
@@ -1171,10 +924,8 @@ function SimPage({
   results,
   reports,
   onBaselineDetail,
-  baselineAvailable,
 }) {
   const names = useProjectNames();
-  const data = result?.result;
   const [faultPickerOpen, setFaultPickerOpen] = useState(false);
   const faultTrigger = useRef(null);
   const closeFaultPicker = () => {
@@ -1183,8 +934,10 @@ function SimPage({
   };
   const selected = selectedPlan;
   const config = selected?.input.config ?? project.config;
-  const dimensions = selectedDimensions(project.search);
-  const searching = !selected && dimensions.length > 0;
+  const { searching, dimensionCount } = evaluationMode(project.search, selected);
+  const analysis = searching ? project.analysis : null;
+  const result = evaluationResult(latest, plan, searching, analysis);
+  const data = result?.result;
   const runLabel = searching ? "运行寻优" : "运行评估";
   const stale =
     result &&
@@ -1206,7 +959,11 @@ function SimPage({
       <Heading
         tag="04 / EVALUATION"
         title="评估工作台"
-        description="校核业务负载下的组网性能，比较满足约束的候选配置。"
+        description={searching
+          ? "按寻优范围比较候选方案。下方默认展示项目基线，选择候选可查看该方案的详细结果。"
+          : selected
+            ? "按所选方案快照运行一次，查看性能、约束和瓶颈。"
+            : "配置已固定，本次只评估当前组网。可在资源与网络建模中将参数加入寻优。"}
         actions={<><Btn icon={ChartNoAxesCombined} onClick={()=>changePage("compare")}>运行对比</Btn><Btn icon={History} onClick={openHistory}>历史任务</Btn></>}
       />
       {faultPickerOpen && (
@@ -1238,9 +995,14 @@ function SimPage({
           <section className="evaluation-control panel" aria-label="运行设置">
             <div className="evaluation-control-top">
               <div className="evaluation-control-title">
-                <h2>{searching ? "候选寻优" : "单方案评估"}</h2>
-                {searching && <span>{dimensions.length} 个可调维度</span>}
-                {selected && <span>使用方案快照</span>}
+                <h2>{searching ? "候选寻优" : "单次建模"}</h2>
+                {searching && <span>{dimensionCount} 个可调维度</span>}
+                {selected && <span>{selected.preview ? selected.name : "使用方案快照"}</span>}
+                {selected?.preview && dimensionCount > 0 && project.analysis && (
+                  <button className="text-button" disabled={!!task} onClick={() => setPlan("")}>
+                    返回候选对比
+                  </button>
+                )}
               </div>
               <div className="run-meta">
                 <span className={"dot " + (task ? "pulse" : data ? "green" : "")} />
@@ -1252,13 +1014,14 @@ function SimPage({
                 {(project.plans.length > 0 || selected?.preview) && (
                   <Select
                     label="切换方案"
+                    disabled={!!task}
                     value={plan}
                     onChange={setPlan}
                     options={[
                       ["", "当前组网"],
                       ...project.plans.map((item) => [item.id, item.name]),
                       ...(selected?.preview
-                        ? [[selected.id, selected.name + " · 诊断预览"]]
+                        ? [[selected.id, selected.name + " · 快照"]]
                         : []),
                     ]}
                   />
@@ -1266,6 +1029,7 @@ function SimPage({
                 {searching && (
                   <Select
                     label="方案排序目标"
+                    disabled={!!task}
                     value={project.search.objective}
                     options={[
                       ["resources", objectiveNames.resources],
@@ -1305,10 +1069,10 @@ function SimPage({
               </div>
             </div>
           </section>
-          {results}
-          {data ? (
+          {searching && (analysis || task?.type === "search") && results}
+          {task?.type === "search" ? null : data ? (
             <>
-              {(stale || result.plan !== plan) && (
+              {stale && !searching && (
                 <div className="notice">
                   <TriangleAlert size={16} />{" "}
                   当前显示已评估的快照。点击「{runLabel}」应用所选输入。
@@ -1317,10 +1081,10 @@ function SimPage({
               <div className="section-label" id="evaluation-diagnostics">
                 <span>
                   <span className="section-mark" />
-                  方案诊断
+                  {searching ? "项目基线 · 寻优快照" : (selected ? result.label : "当前配置") + " · 评估结果"}
                 </span>
                 <span className="run-detail">
-                  {result.label} <i /> {result.fault ? "故障场景" : "正常场景"}{" "}
+                  {stamp(result.time)} <i /> {result.fault ? "故障场景" : "正常场景"}{" "}
                   <i />{" "}
                   {data.service
                     ? format(
@@ -1333,64 +1097,25 @@ function SimPage({
                     : format(data.flowCount, 0) + " 条消息"}
                 </span>
               </div>
-              {data.service && (
-                <ServiceMetrics service={data.service} names={names} />
-              )}
-              {data.timeline && <RequestTrace Modal={Modal} key={result.id || result.time} result={data} onPick={setDetails}/>}
-              <Metrics result={data} />
-              <FaultResults results={result.faultResults} normal={data} />
-              {result.partial ? (
-                <Panel title="链路诊断">
-                  <Empty
-                    title="已复用保存的评估指标"
-                    detail="按需计算链路热力图和时序明细。"
-                  >
-                    <Btn onClick={onBaselineDetail} disabled={!!task}>
-                      查看链路明细
-                    </Btn>
-                  </Empty>
-                </Panel>
-              ) : (
-                <>
-                  <div className="chart-grid">
-                    <Timeline
-                      result={data}
-                      hot={data.links
-                        .filter((l) => l.type === "上联" && l.peak > 0)
-                        .slice(0, 3)}
-                    />
-                    <Heatmap result={data} onPick={setDetails} />
-                  </div>
-                  <Diagnostics
-                    result={data}
-                    onPick={setDetails}
-                    comparison={comparison}
-                  />
-                </>
-              )}
+              <ResultDetails
+                key={result.searchTime ?? result.id ?? result.time}
+                entry={result}
+                comparison={comparison}
+                onPick={setDetails}
+                onBaselineDetail={onBaselineDetail}
+                busy={!!task}
+              />
             </>
           ) : (
-            <Panel title="仿真结果">
+            <Panel title={searching ? "寻优结果" : "评估结果"}>
               <Empty
-                title={
-                  task
-                    ? "正在评估配置"
-                    : baselineAvailable
-                      ? "已复用基线指标"
-                      : "等待" + runLabel
-                }
-                detail={
-                  baselineAvailable
-                    ? "候选对比已使用保存的基线指标，链路明细可以按需生成。"
-                    : runLabel + "后查看服务性能、热点链路和约束校核。"
-                }
-              >
-                {baselineAvailable && (
-                  <Btn onClick={onBaselineDetail} disabled={!!task}>
-                    查看基线诊断
-                  </Btn>
-                )}
-              </Empty>
+                title={task ? "正在评估配置" : analysis ? "基线无法评估" : "尚未运行"}
+                detail={analysis
+                  ? analysis.result.baseIssues?.join("，") || "本次寻优没有可用的基线指标。"
+                  : searching
+                    ? "运行后将显示推荐方案、候选对比及项目基线明细。"
+                    : "运行后将显示当前方案的性能、约束校验和瓶颈诊断。"}
+              />
             </Panel>
           )}
         </>
@@ -1402,7 +1127,7 @@ function SimPage({
               {names.domain(details.plane)} · {details.type}
             </Badge>
             <h3>
-              {details.a} ↔ {details.b}
+              {details.id} · {details.a} ↔ {details.b}
             </h3>
             <p>
               {details.aPort && (
@@ -1427,7 +1152,7 @@ function SimPage({
             )}
             {!!details.sources?.length && (
               <>
-                <h4>流量来源 Top 5</h4>
+                <h4>全程流量来源 Top 5</h4>
                 {details.sources.map(([source, mb]) => (
                   <div className="diagnosis-row" key={source}>
                     <span>{source}</span>
@@ -1496,10 +1221,18 @@ const resultDeployments = (result) =>
   );
 
 function ServiceMetrics({ service, names }) {
+  const [showTail, setShowTail] = useState(false);
   return (
     <Panel
-      title="推理服务表现"
-      sub="按服务统计实际完成的请求和首 token 尾部耗时。槽位占用率按施压窗口统计。"
+      title="推理服务性能"
+      sub={showTail
+        ? "尾部耗时取各服务中首 token 时延达到或超过该服务 P99 的已完成请求的平均值。"
+        : "达标吞吐按请求数统计，槽位占用率按施压窗口统计。"}
+      action={
+        <button className="text-button" aria-expanded={showTail} onClick={() => setShowTail(!showTail)}>
+          {showTail ? "收起尾部均值" : "查看尾部均值"}
+        </button>
+      }
     >
       <div className="table-wrap">
         <table>
@@ -1510,9 +1243,11 @@ function ServiceMetrics({ service, names }) {
               <th>P99 首 token</th>
               <th>P99 TPOT</th>
               <th>达标吞吐</th>
-              <th>尾部依赖耗时</th>
-              <th>尾部算力排队</th>
-              <th>尾部计算耗时</th>
+              {showTail && <>
+                <th>尾部依赖耗时</th>
+                <th>尾部算力排队</th>
+                <th>尾部计算耗时</th>
+              </>}
               <th>校核</th>
             </tr>
           </thead>
@@ -1537,13 +1272,15 @@ function ServiceMetrics({ service, names }) {
                 <td>{format(row.ttft, 2)} ms</td>
                 <td>{format(row.tpot, 2)} ms</td>
                 <td>{format(row.goodput, 2)} 请求/s</td>
-                <td>{row.deployment ? "KV " : "读取 "}{format(row.tail.io, 2)} ms</td>
-                <td>{row.deployment
-                  ? `P ${format(row.tail.prefillQueue, 2)} / D ${format(row.tail.decodeQueue, 2)} ms`
-                  : `${format(row.tail.queue, 2)} ms`}</td>
-                <td>{row.deployment
-                  ? `P ${format(row.tail.prefill, 2)} / D 首步 ${format(row.tail.decodeFirst, 2)} ms`
-                  : `${format(row.tail.prefill, 2)} ms`}</td>
+                {showTail && <>
+                  <td>{row.deployment ? "KV " : "读取 "}{format(row.tail.io, 2)} ms</td>
+                  <td>{row.deployment
+                    ? `P ${format(row.tail.prefillQueue, 2)} / D ${format(row.tail.decodeQueue, 2)} ms`
+                    : `${format(row.tail.queue, 2)} ms`}</td>
+                  <td>{row.deployment
+                    ? `P ${format(row.tail.prefill, 2)} / D 首步 ${format(row.tail.decodeFirst, 2)} ms`
+                    : `${format(row.tail.prefill, 2)} ms`}</td>
+                </>}
                 <td>
                   <Status pass={row.checks.every((check) => check.pass)} />
                 </td>
@@ -2331,7 +2068,7 @@ function EvaluationPlans({
       same(h.input, analysis?.input ?? snapshot(project)),
   );
   const baseline =
-    historyBaseline ?? (data?.baseline ? { summary: data.baseline } : null);
+    data?.baseline ? { summary: data.baseline } : data?.baseIssues?.length ? null : historyBaseline;
   const serviceMode =
     (analysis?.input.workload ?? project.workload).mode === "service";
   const dimensionName = (dimension) =>
@@ -2507,12 +2244,18 @@ function EvaluationPlans({
     <>
       {view === "results" ? (
         <>
+          {stale && (
+            <div className="notice">
+              <TriangleAlert size={16} />{" "}
+              输入或寻优范围已变更。推荐、候选和基线均来自上次寻优，请重新运行。
+            </div>
+          )}
           <div>
             <Panel
-              title="候选评估"
+              title="寻优结果"
               sub={
                 data
-                  ? objectiveNames[analysis.objective] +
+                  ? (serviceMode && analysis.objective === "throughput" ? "最大化达标请求吞吐" : objectiveNames[analysis.objective]) +
                     (analysis.cachedBaseline ? " · 已复用基线结果" : "")
                   : "基线与候选使用同一份负载及约束"
               }
@@ -2532,12 +2275,14 @@ function EvaluationPlans({
                   />
                 </div>
               )}
-              {rec ? (
+              {task?.type === "search" ? null : rec ? (
                 <div className="recommend">
                   <div>
                     <Badge tone="teal">推荐 · {rec.id}</Badge>
-                    <p>{usageText(rec.resources)}</p>
+                    <b>{serviceMode ? "达标吞吐" : "有效吞吐"} {compareThroughput(rec.result)}</b>
+                    <b>{serviceMode ? "最差服务 P99 首 token" : "P99 通信完成时延"} {compareLatency(rec.result)}</b>
                   </div>
+                  <p>{usageText(rec.resources)}</p>
                   {objectMode ? (
                     <p>
                       {rec.changes.length
@@ -2578,7 +2323,7 @@ function EvaluationPlans({
                       disabled={!!task}
                       onClick={() => inspect(rec, analysis)}
                     >
-                      查看推荐诊断
+                      查看推荐方案明细
                     </Btn>
                   </div>
                 </div>
@@ -2587,7 +2332,7 @@ function EvaluationPlans({
                   icon={TriangleAlert}
                   title="无可行方案"
                   detail={
-                    Object.values(data.capacityGap).every((gap) => gap == null)
+                    Object.keys(data.capacityGap).length > 0 && Object.values(data.capacityGap).every((gap) => gap == null)
                       ? "所有组合均未通过拓扑和端口校验。请查看候选拒绝原因。"
                       : Object.entries(data.capacityGap)
                           .filter(([, gap]) => gap > 0)
@@ -2608,13 +2353,7 @@ function EvaluationPlans({
               )}
             </Panel>
           </div>
-          {stale && (
-            <div className="notice">
-              <TriangleAlert size={16} />{" "}
-              项目输入或搜索范围已变化，表格展示上次搜索快照。
-            </div>
-          )}
-          {data && (
+          {data && task?.type !== "search" && (
             <Panel
               title="候选方案对比"
               sub={`共 ${data.total} 个组合 · ${data.filtered} 个在仿真前筛除或无法运行 · ${data.feasible} 个通过`}
@@ -2664,10 +2403,15 @@ function EvaluationPlans({
                     <tbody>
                       <tr className="baseline-row">
                         <td>
-                          <b>项目基线</b>
+                          {data.baseline ? (
+                            <button className="text-button"
+                              onClick={() => {
+                                document.getElementById("evaluation-diagnostics")?.scrollIntoView({behavior:"smooth"});
+                              }}>项目基线 <ChevronRight size={13}/></button>
+                          ) : <b>项目基线</b>}
                         </td>
                         {objectMode ? (
-                          <td>{resultDeployments(baseline?.summary).join("；") || "已导入基线"}</td>
+                          <td className="object-changes">{resultDeployments(baseline?.summary).join("；") || "已导入基线"}</td>
                         ) : (
                           <>
                             <td>{analysis.input.config.reuseLeaves} 台</td>
@@ -2680,7 +2424,7 @@ function EvaluationPlans({
                             <td>{analysis.input.config.distribution}</td>
                           </>
                         )}
-                        <td>{usageText(baseUsage)}</td>
+                        <td className="candidate-resources">{usageText(baseUsage)}</td>
                         <td>{compareThroughput(baseline?.summary)}</td>
                         <td>{compareLatency(baseline?.summary)}</td>
                         <td>
@@ -2695,7 +2439,7 @@ function EvaluationPlans({
                               }
                             />
                           ) : (
-                            <Badge tone="gray">待仿真</Badge>
+                            <Badge tone="gray">{data.baseIssues?.length ? "无法评估" : "待仿真"}</Badge>
                           )}
                         </td>
                       </tr>
@@ -2733,7 +2477,7 @@ function EvaluationPlans({
                               <td>{r.config.distribution}</td>
                             </>
                           )}
-                          <td>{usageText(r.resources)}</td>
+                          <td className="candidate-resources">{usageText(r.resources)}</td>
                           <td>{compareThroughput(r.result)}</td>
                           <td>{compareLatency(r.result)}</td>
                           <td>
@@ -3046,7 +2790,7 @@ function EvaluationPlans({
                       inspect(picked, analysis);
                     }}
                   >
-                    查看候选诊断
+                    查看候选明细
                   </Btn>
                 </div>
               </>
@@ -3098,7 +2842,7 @@ function App() {
         ? previewPlan
         : p.plans.find((item) => item.id === id);
     setPlan(id);
-    setSelectedFaults(faultsOf(selected?.input));
+    setSelectedFaults(faultsOf(selected?.input ?? (currentPlan?.preview ? p.analysis?.input : null)));
   }
   const notify = (message, type = "ok") => {
     clearTimeout(notified.current);
@@ -3216,7 +2960,10 @@ function App() {
               same(withoutFaults(previous.input), withoutFaults(input))
             ? previous.result
             : null;
-        return { ...entry, result: full ?? metrics, partial: !full };
+        return {
+          ...entry, result: full ?? metrics, partial: !full,
+          searchTime: searchRun ? time : options.searchTime,
+        };
       });
       if (
         searchRun ||
@@ -3314,7 +3061,7 @@ function App() {
     const input = selectedFaults.length
       ? { ...base, faults: clone(selectedFaults) }
       : base;
-    if (currentPlan || !selectedDimensions(p.search).length) {
+    if (!evaluationMode(p.search, currentPlan).searching) {
       run({ input });
     } else {
       launch("search", input, {search: clone(p.search)});
@@ -3356,28 +3103,13 @@ function App() {
   }
 
   function baselineDetails() {
-    const input = result?.partial ? result.input : p.analysis?.input;
-    if (!input) return;
-    const requested = result?.partial
-      ? result
-      : {
-          plan: "",
-          label: "项目基线",
-          fault: false,
-          faultResults: p.analysis?.result.baselineFaultResults,
-        };
-    setPlan(requested.plan);
-    setSelectedFaults(faultsOf(input));
+    const analysis = p.analysis;
+    if (!analysis?.result.baseline) return;
     run({
-      input,
-      fault: requested.fault,
-      plan: {
-        id: requested.plan,
-        name: requested.label,
-        preview: currentPlan?.preview,
-      },
+      input: analysis.input,
+      searchTime: analysis.time,
       detailOnly: true,
-      faultResults: requested.faultResults,
+      faultResults: analysis.result.baselineFaultResults,
       skipHistory: true,
       scroll: true,
     });
@@ -3616,26 +3348,20 @@ function App() {
                 tab={workbenchTab}
                 setTab={setWorkbenchTab}
                 changePage={changePage}
-                baselineAvailable={
-                  !currentPlan && Boolean(p.analysis?.result.baseline)
-                }
                 onBaselineDetail={baselineDetails}
                 results={
-                  (task?.type === "search" ||
-                    (p.analysis &&
-                      selectedDimensions(p.search).length > 0)) && (
-                    <EvaluationPlans
-                      view="results"
-                      selectedFaults={selectedFaults}
-                      project={p}
-                      task={task}
-                      analysis={p.analysis}
-                      savePlan={savePlan}
-                      verify={verify}
-                      inspect={inspect}
-                      notify={notify}
-                    />
-                  )
+                  <EvaluationPlans
+                    key={p.analysis?.time}
+                    view="results"
+                    selectedFaults={selectedFaults}
+                    project={p}
+                    task={task}
+                    analysis={task?.type === "search" ? null : p.analysis}
+                    savePlan={savePlan}
+                    verify={verify}
+                    inspect={inspect}
+                    notify={notify}
+                  />
                 }
                 reports={
                   <EvaluationPlans
@@ -3842,14 +3568,18 @@ function App() {
                   <Btn
                     disabled={!!task}
                     onClick={() => {
-                      setPlan(
-                        p.plans.some((x) => x.id === item.plan)
-                          ? item.plan
-                          : "",
-                      );
+                      const saved = p.plans.find(x => x.id === item.plan);
+                      const replay = saved ?? {
+                        id: "history-" + item.id,
+                        name: "历史 · " + item.label,
+                        preview: true,
+                        input: item.input,
+                      };
+                      if (!saved) setPreviewPlan(replay);
+                      setPlan(replay.id);
                       setSelectedFaults(faultsOf(item.input));
                       setDialog(null);
-                      run({ entry: item, quiet: true });
+                      run({ entry: { ...item, plan: replay.id, label: replay.name }, plan: replay, quiet: true });
                     }}
                   >
                     复跑快照

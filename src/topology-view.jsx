@@ -277,6 +277,7 @@ export function ObjectGraphView({
   onMode,
   focus,
   clearFocus,
+  edgeLoad,
 }) {
   const pattern = useId();
   const [localMode, setLocalMode] = useState("group");
@@ -402,7 +403,7 @@ export function ObjectGraphView({
             设备级
           </button>
         </div>
-        {networkIds.length > 1 && (
+        {!edgeLoad && networkIds.length > 1 && (
           <label className="topology-filter">
             网络
             <select
@@ -504,6 +505,7 @@ export function ObjectGraphView({
               const a = position(edge.a),
                 b = position(edge.b);
               const hot = selectedEdges.has(edge.key);
+              const load = edgeLoad?.(edge.ids);
               return (
                 <g
                   key={edge.key}
@@ -524,10 +526,11 @@ export function ObjectGraphView({
                       : edge.ids.length + " 条链路 " + edge.ids[0]
                   )}
                   className={"topology-edge" + (edge.interCluster ? " inter-cluster" : "") + (hot ? " selected" : "")}
-                  opacity={emphasis && !hot ? 0.26 : 1}
+                  opacity={!load && emphasis && !hot ? 0.26 : 1}
                 >
                   <title>
                     {edge.interCluster ? "跨集群 · " : ""}
+                    {load && load.title + " · "}
                     {edge.ids.length} 条链路 · {edge.capacity} Gbps
                     {edge.distance ? " · "+edge.distance+" km" : ""}{edge.up ? "" : " · 预留"}
                   </title>
@@ -541,14 +544,15 @@ export function ObjectGraphView({
                     d={edgePath(a, b)}
                     fill="none"
                     className="topology-edge-line"
+                    style={load && { stroke: load.color, strokeWidth: hot ? 6 : 3.5 }}
                     strokeDasharray={edge.up ? undefined : "5 5"}
                     pointerEvents="none"
                   />
-                  {mode === "group" && layout.bands.includes("core") && a.y !== b.y && edges.length <= 10 && (
+                  {mode === "group" && (load || layout.bands.includes("core")) && a.y !== b.y && edges.length <= 10 && (
                     <g transform={`translate(${(a.x + b.x) / 2}, ${(a.y + b.y) / 2})`}>
                       <rect x={edge.distance?-53:-32} y="-10" width={edge.distance?106:64} height="19" rx="6" fill="#fff" stroke="#bdd3e3"/>
                       <text y="3" textAnchor="middle" className="topology-inter-cluster-label">
-                        {edge.up && edge.rate ? edge.up+"×"+edge.rate+"G" : edge.capacity+"G"}{edge.distance ? " · "+edge.distance+" km" : ""}
+                        {load ? load.label : (edge.up && edge.rate ? edge.up+"×"+edge.rate+"G" : edge.capacity+"G") + (edge.distance ? " · "+edge.distance+" km" : "")}
                       </text>
                     </g>
                   )}
@@ -556,7 +560,7 @@ export function ObjectGraphView({
                     <g transform={`translate(${(a.x + b.x) / 2}, ${Math.min(a.y - a.h / 2, b.y - b.h / 2) - 19})`}>
                       <rect className="topology-inter-cluster-chip" x="-86" y="-13" width="172" height="22" rx="6" />
                       <text className="topology-inter-cluster-label" y="2" textAnchor="middle">
-                        跨集群 · {edge.up} 条链路 · {edge.capacity} Gbps
+                        跨集群 · {edge.up} 条链路 · {load ? load.label : edge.capacity+" Gbps"}
                       </text>
                     </g>
                   )}
@@ -671,7 +675,7 @@ export function ObjectGraphView({
             : edges.reduce((count, edge) => count + edge.ids.length, 0)}{" "}
           条{mode === "group" ? "分组连接" : "物理链路"}
         </span>
-        {onSelect && <span>点选对象查看属性与寻优维度</span>}
+        {onSelect && <span>{edgeLoad ? "连线按组内最忙链路着色，点击查看对应链路" : "点选对象查看属性与寻优维度"}</span>}
       </div>
     </div>
   );

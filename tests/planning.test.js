@@ -5,7 +5,8 @@ import example from "../src/dual-pool.json" with { type: "json" };
 import { activityAt, concurrency, stagesOf, relatedRequests } from "../src/request-window.js";
 import { serviceProfile } from "../src/service.js";
 import { normalizeBundle } from "../src/roofline.js";
-import { planningApi } from "../src/planning.js";
+import { evaluationMode, evaluationResult, planningApi } from "../src/planning.js";
+import { frameAt, replayData } from "../src/replay.js";
 import single from "./single-cluster.json" with {type:"json"};
 import { crossClusterProject } from "../src/project-presets.js";
 
@@ -393,6 +394,7 @@ test("fixed instances, matrix and profile preserve pre-migration results over HT
     assert.ok(checked.valid);
     const r=await simulate({model:single.model},workload,single.limits);
     assert.deepEqual([r.span,r.util,r.p99,r.service?.profiles[0].ttft??null,r.throughput,r.flowCount],expected);
+    verifyReplay(r);
   }
 });
 
@@ -433,4 +435,78 @@ test("project generation, workbook import and validation use the HTTP boundary",
     {collection:"links",id:"P-core-1",field:"a",value:"fake-port"}
   ]}),/无法修改/);
   await assert.rejects(planningApi("topology",{config,model:config.model}),/只提供一项/);
+});
+
+test("fixed inputs and selected snapshots run once, even when the project has a search", () => {
+  const search = { object: { link: { enabled: false }, instances: { enabled: false } } };
+  assert.equal(evaluationMode(search).searching, false);
+  search.object.instances.enabled = true;
+  assert.deepEqual(evaluationMode(search), { dimensionCount: 1, searching: true });
+  assert.equal(evaluationMode(search, { id: "saved" }).searching, false);
+  assert.equal(evaluationMode(search, { preview: true }).searching, false);
+});
+
+test("results stay with their plan and the baseline belongs to the displayed search", () => {
+  const analysis = { time: 42, result: { baseline: { util: 10 }, baselineFaultResults: [] } };
+  const fixed = { plan: "", result: { util: 20 } };
+  const candidate = { plan: "preview", result: { util: 30 } };
+  const full = { ...fixed, searchTime: 42, result: { util: 10, links: [] } };
+  assert.equal(evaluationResult(fixed, "", false, analysis), fixed);
+  assert.equal(evaluationResult(full, "", false, analysis), null);
+  assert.equal(evaluationResult(candidate, "saved", false, analysis), null);
+  assert.equal(evaluationResult(candidate, "preview", false, analysis), candidate);
+  assert.equal(evaluationResult(full, "", true, analysis), full);
+  assert.equal(evaluationResult(fixed, "", true, null), null);
+  assert.equal(evaluationResult(full, "", true, { time: 43, result: { baseline: null } }), null);
+  for (const latest of [null, fixed, candidate, { ...full, searchTime: 41 }]) {
+    const restored = evaluationResult(latest, "", true, analysis);
+    assert.equal(restored.result, analysis.result.baseline);
+    assert.equal(restored.faultResults, analysis.result.baselineFaultResults);
+    assert.equal(restored.partial, true);
+  }
+});
+
+function verifyReplay(result) {
+  const {links,series} = result;
+  const {peak,peaks,max} = replayData(links,series);
+  assert.equal(max[peak],result.util);
+  for(const link of links) {
+    assert.equal(link.series.length,series.length);
+    if(link.down || !link.peak) continue;
+    const index = peaks.get(link.id);
+    assert.equal(index,link.series.indexOf(link.peak));
+    const sources = link.windowSources[index];
+    assert.ok(sources.length && sources.length<=3);
+    assert.ok(sources.every(([label,mb],i)=>label && mb>0 && (!i || mb<=sources[i-1][1])));
+  }
+}
+
+test("time strip selects half-open windows and clamps to the last sample",()=>{
+  const rows = [{t:50},{t:100},{t:112}];
+  assert.deepEqual([-1,0,49.9,50,100,112,150].map(t=>frameAt(rows,t)),[0,0,0,1,2,2,2]);
+  const links = [{id:"a",series:[0,8,8]},{id:"b",series:[6,0,9]},{id:"off",down:true,series:[99,99,99]}];
+  const data = replayData(links,rows);
+  assert.equal(data.peaks.get("a"),1);
+  assert.equal(data.peak,2);
+  assert.deepEqual(data.max,[6,8,9]);
+});
+
+test("PD replay recovers the first peak, window source and MB transferred across windows", async()=>{
+  const r=await run(example.workload);
+  verifyReplay(r);
+  const link=r.links.find(l=>l.id==="P-up-3");
+  const i=link.series.indexOf(link.peak);
+  const [name,mb]=link.windowSources[i][0];
+  assert.ok(r.timeline.requests.some(q=>q.path?.includes(link.id) &&
+    q.src+" → "+q.dst+" · KV"===name && q.ready<r.series[i].t && q.wireEnd>(r.series[i-1]?.t??0)));
+  assert.ok(Math.abs(100*mb*8/(50*link.gbps)-link.peak)<.001);
+  const c=structuredClone(config);
+  c.model.models.find(m=>m.id==="core").switchGbps=2;
+  const slow=await simulate(c,example.workload,example.limits);
+  verifyReplay(slow);
+  const access=slow.links.find(l=>l.id==="P-node-1-access");
+  const remainder=Object.values(access.windowOtherMB).reduce((sum,mb)=>sum+mb,0);
+  assert.ok(remainder>0);
+  const totals=Object.values(access.windowSources).flat().reduce((sum,[,mb])=>sum+mb,remainder);
+  assert.ok(Math.abs(totals-access.types.KV)<.001);
 });

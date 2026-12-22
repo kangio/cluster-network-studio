@@ -80,7 +80,7 @@ function Operators({shape:baseShape, shapes, request, segments, templates, place
   </div>;
 }
 
-export function RequestTrace({result,onPick,Modal}){
+export function RequestTrace({result,onPick,Modal,showWindow}){
   const [open,setOpen]=useState(false);
   const {requests,steps,shape,cutoff}=result.timeline;
   const worst = key=>requests.reduce((a,b)=>(a[key]??-1)>=(b[key]??-1)?a:b);
@@ -104,10 +104,10 @@ export function RequestTrace({result,onPick,Modal}){
     ...(full?[["后续生成",r.first,r.end,"decode"]]:[]),
   ];
   return <>
+    {showWindow ? <RequestWindow result={result} selected={r} select={setId} inspect={id=>{setId(id);setOpen(true)}}/> :
     <Attribution result={result} onPick={onPick} select={(id,full)=>{
       setId(id);setFull(full);setOpen(true);
-    }}/>
-    <RequestWindow result={result} selected={r} select={setId} inspect={id=>{setId(id);setOpen(true)}}/>
+    }}/>}
     {open && <Modal title={"单请求明细 · #"+r.id+"　"+profile.model+" / "+profile.roofline.precision} className="trace-modal" close={()=>setOpen(false)}>
     <section id="trace-view" className="panel request-trace">
     <div className="panel-head"><strong>S{(r.service??0)+1}　P{r.producer+1} → D{r.consumer+1}</strong>
