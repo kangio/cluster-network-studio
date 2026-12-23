@@ -9,6 +9,24 @@ const ms = n => n == null ? "—" : n.toLocaleString("zh-CN",{maximumFractionDig
 const status = {collective_unreachable:"集合通信无路由",completed:"已完成",unreachable:"无路由",network:"交接中",decode:"生成中",
   prefill:"预填充中",prefill_queue:"等待 Prefill",decode_queue:"等待 Decode"};
 
+export function timedOperators(rows, delays, expected) {
+  let shift=0,index=0;
+  const ops=rows.map(([name,rank,a,b,kind,...rest])=>{
+    const start=a+shift;
+    if(delays && kind==="network") shift+=delays[index++]-(b-a);
+    return [name,rank,start,b+shift,kind,...rest];
+  });
+  if ((delays && index!==delays.length) || !ops.length ||
+      !Number.isFinite(ops.at(-1)[3]) || Math.abs(ops.at(-1)[3]-expected)>1e-6)
+    throw Error("算子估时已变化，请重新评估后再打开明细。");
+  return ops;
+}
+
+export function fetchOperators(shape,batch,width,signal,prefillBatch=1) {
+  return theoryApi("operators?batch="+batch+"&width="+width+"&prefillBatch="+prefillBatch,{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(shape),signal});
+}
+
 function Operators({shape:baseShape, shapes, request, segments, templates, placements, pick}) {
   const [token,setToken]=useState(0);
   const [list,setList]=useState([]);
@@ -28,24 +46,12 @@ function Operators({shape:baseShape, shapes, request, segments, templates, place
   useEffect(()=>{
     const controller=new AbortController();
     setList([]);setError("");
-    theoryApi("operators?batch="+batch+"&width="+width,{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(shape),signal:controller.signal})
-      .then(ops=>{
-        if(delays){
-          let shift=0,idx=0;
-          ops=ops.map(([name,rank,a,b,kind,...rest])=>{
-            const start=a+shift;
-            if(kind==="network")shift+=delays[idx++]-(b-a);
-            return [name,rank,start,b+shift,kind,...rest];
-          });
-          if(idx!==delays.length)throw Error("集合通信模板已改变，请重新评估");
-        }
-        if(Math.abs(ops.at(-1)[3]-expected)>1e-6) throw Error("算子估时已变化，请重新评估后再打开明细。");
-        if(!controller.signal.aborted)setList(ops);
-      })
+    fetchOperators(shape,batch,width,controller.signal,cost?.prefillBatch).then(ops=>{
+      if(!controller.signal.aborted)setList(timedOperators(ops,delays,expected));
+    })
       .catch(e=>{if(!controller.signal.aborted)setError(e.message);});
     return ()=>controller.abort();
-  },[shape,batch,expected,width,delays]);
+  },[shape,batch,expected,width,delays,cost?.prefillBatch]);
   const rows=list.filter(row=>row[0].toLowerCase().includes(query.toLowerCase()));
   const start=Math.min(page*10,Math.max(0,Math.floor((rows.length-1)/10)*10));
   return <div className="trace-ops">
@@ -56,7 +62,7 @@ function Operators({shape:baseShape, shapes, request, segments, templates, place
       </select></label>
       <input type="search" aria-label="筛选算子" placeholder="按层或算子名筛选" value={query}
         onChange={e=>{setQuery(e.target.value);setPage(0)}}/>
-      <span>{group ? "实例 "+(request.consumer+1)+" · 第 "+(index+1)+" 步 · 同批 "+group.members.join("、") : "实例 "+(request.producer+1)+" · 单请求"}</span>
+      <span>{group ? "实例 "+(request.consumer+1)+" · 第 "+(index+1)+" 步 · 同批 "+group.members.join("、") : "实例 "+(request.producer+1)+" · 同批 "+(cost?.prefillBatch??1)+" 个请求"}</span>
     </div>
     {error || !list.length ? <p>{error || "正在加载算子…"}</p> :
       <><p>关键路径共 {list.length} 项，合计 {ms(list.at(-1)[3])} ms。各项为理论估时，起止时间与请求使用同一仿真时钟。</p>
@@ -80,14 +86,14 @@ function Operators({shape:baseShape, shapes, request, segments, templates, place
   </div>;
 }
 
-export function RequestTrace({result,onPick,Modal,showWindow}){
+export function RequestTrace({result,onPick,Modal,clock,onReplay}){
   const [open,setOpen]=useState(false);
   const {requests,steps,shape,cutoff}=result.timeline;
   const worst = key=>requests.reduce((a,b)=>(a[key]??-1)>=(b[key]??-1)?a:b);
   const [id,setId]=useState(()=>worst("ttft").id);
   const [full,setFull]=useState(false);
   const [expanded,setExpanded]=useState(false);
-  const r=requests.find(x=>x.id===id)??requests[0];
+  const r=clock?.request??requests.find(x=>x.id===id)??requests[0];
   const profile=result.service.profiles[r.service??0];
   const segments=useMemo(()=>steps[r.consumer].filter(s=>s.members.includes(r.id)),[steps,r]);
   const end=endOf(r,cutoff);
@@ -104,8 +110,9 @@ export function RequestTrace({result,onPick,Modal,showWindow}){
     ...(full?[["后续生成",r.first,r.end,"decode"]]:[]),
   ];
   return <>
-    {showWindow ? <RequestWindow result={result} selected={r} select={setId} inspect={id=>{setId(id);setOpen(true)}}/> :
-    <Attribution result={result} onPick={onPick} select={(id,full)=>{
+    {clock ? <RequestWindow result={result} selected={r} select={clock.select} now={clock.time}
+      inspect={id=>{clock.select(id,clock.time);setOpen(true)}}/> :
+    <Attribution onReplay={onReplay} result={result} onPick={onPick} select={(id,full)=>{
       setId(id);setFull(full);setOpen(true);
     }}/>}
     {open && <Modal title={"单请求明细 · #"+r.id+"　"+profile.model+" / "+profile.roofline.precision} className="trace-modal" close={()=>setOpen(false)}>
@@ -117,11 +124,11 @@ export function RequestTrace({result,onPick,Modal,showWindow}){
       </div>
     </div>
     <div className="trace-tools">
-      <label>请求<select aria-label="请求编号" value={r.id} onChange={e=>setId(e.target.value)}>
+      <label>请求<select aria-label="请求编号" value={r.id} onChange={e=>clock?clock.select(e.target.value):setId(e.target.value)}>
         {requests.map(x=><option key={x.id} value={x.id}>#{x.id}　{result.service.profiles[x.service??0].model}　{status[x.status]}　{ms(x.ttft)} ms</option>)}
       </select></label>
-      <button className="text-button" onClick={()=>setId(worst("ttft").id)}>最慢首 token</button>
-      <button className="text-button" disabled={!requests.some(r=>r.waitMs>0)} onClick={()=>setId(worst("waitMs").id)}>最长 KV 等待</button>
+      <button className="text-button" onClick={()=>(clock?.select??setId)(worst("ttft").id)}>最慢首 token</button>
+      <button className="text-button" disabled={!requests.some(r=>r.waitMs>0)} onClick={()=>(clock?.select??setId)(worst("waitMs").id)}>最长 KV 等待</button>
       <strong>{r.src} → {r.dst}</strong>
       <span>TTFT {ms(r.ttft)} ms　TPOT {ms(r.tpot)} ms</span>
     </div>

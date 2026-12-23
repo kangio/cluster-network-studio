@@ -67,6 +67,7 @@ import "./style.css";
 import "./workbench.css";
 import { NetworkReplay } from "./network-replay.jsx";
 import { heatColor } from "./replay.js";
+import { peakInfo } from "./replay-events.js";
 import { labels as costLabels } from "./attribution.jsx";
 import { RequestTrace } from "./request-trace.jsx";
 import dualInput from "./dual-pool.json";
@@ -478,13 +479,13 @@ function Metrics({ result }) {
     </div>
   );
 }
-function NetworkDiagnostics({ result, onPick, comparison }) {
+function NetworkDiagnostics({ result, onPick, comparison, onReplay }) {
   const hot = result.links.filter((l) => l.peak > 0).slice(0, 6);
   return (
       <div className="diagnostic-grid">
         <Panel
           title="全程热点链路排行"
-          sub="按峰值利用率排序，支持查看流量归因"
+          sub="点击首次峰值时间回放现场。累计时长为达到峰值的采样窗口总长。"
           icon={ListFilter}
         >
           <div className="table-wrap">
@@ -493,13 +494,16 @@ function NetworkDiagnostics({ result, onPick, comparison }) {
                 <tr>
                   <th>#</th>
                   <th>链路</th>
-                  <th>类型</th>
+                  <th>首次峰值 / ms</th>
                   <th>峰值利用率</th>
+                  <th>峰值窗口</th>
                   <th>待传压力</th>
                 </tr>
               </thead>
               <tbody>
-                {hot.map((l, i) => (
+                {hot.map((l, i) => {
+                  const info=peakInfo(l,result.series);
+                  return (
                   <tr key={l.id}>
                     <td>
                       <span className={"rank " + (i === 0 ? "first" : "")}>
@@ -508,10 +512,12 @@ function NetworkDiagnostics({ result, onPick, comparison }) {
                     </td>
                     <td>
                       <button className="text-button" onClick={() => onPick(l)}>
-                        {l.id} · {l.a} ↔ {l.b}
+                        {l.id}
                       </button>
                     </td>
-                    <td>{l.type}</td>
+                    <td>{info && <button className="text-button" aria-label={l.id+" 回放现场"} onClick={()=>onReplay({link:l,frame:info.first})}>
+                      <Play size={12}/> {info.start}–{info.end}
+                    </button>}</td>
                     <td>
                       <span className="table-bar">
                         <i
@@ -523,9 +529,11 @@ function NetworkDiagnostics({ result, onPick, comparison }) {
                       </span>
                       <b>{l.peak}%</b>
                     </td>
+                    <td>{info && info.count+" 个 · "+format(info.duration,2)+" ms"}</td>
                     <td>{format(l.queue, 0)} MB</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -859,13 +867,18 @@ function ResultDetails({ entry, comparison, onPick, onBaselineDetail, busy }) {
   const names = useProjectNames();
   const [view, setView] = useState("性能概览");
   const data = entry.result;
-  const views = ["性能概览", "瓶颈诊断"];
-  if (data.timeline) views.push("请求时序");
+  const views = ["性能概览", "性能分析", "负载回放"];
+  const [initial,setInitial] = useState(null);
+  function replay(target) {
+    setInitial(target);
+    setView("负载回放");
+    requestAnimationFrame(()=>document.getElementById("evaluation-diagnostics")?.scrollIntoView({block:"start"}));
+  }
   return (
     <>
       <div className="result-views" role="group" aria-label="结果明细">
         {views.map(label => (
-          <button key={label} aria-pressed={view === label} onClick={() => setView(label)}>
+          <button key={label} aria-pressed={view === label} onClick={() => {setInitial(null);setView(label);}}>
             {label}
           </button>
         ))}
@@ -878,27 +891,20 @@ function ResultDetails({ entry, comparison, onPick, onBaselineDetail, busy }) {
           <FaultResults results={entry.faultResults} normal={data} />
         </>
       ) : entry.partial ? (
-        <Panel title="基线诊断">
+        <Panel title="基线明细">
           <Empty title="当前仅保存了基线指标" detail="重新计算这次寻优的基线，查看时序和链路明细。">
             <Btn onClick={onBaselineDetail} disabled={busy}>生成基线明细</Btn>
           </Empty>
         </Panel>
       ) : (
-        <>
-          {data.timeline && (
-            <RequestTrace Modal={Modal} result={data} onPick={onPick} showWindow={view === "请求时序"} />
-          )}
-          {view === "瓶颈诊断" && (
+        view === "性能分析" ? (
             <>
-              <NetworkReplay entry={entry} onPick={onPick} />
-              <NetworkDiagnostics
-                result={data}
-                onPick={onPick}
-                comparison={comparison}
-              />
+              {data.timeline && <RequestTrace Modal={Modal} result={data} onPick={onPick} onReplay={replay}/>}
+              <NetworkDiagnostics result={data} onPick={onPick} comparison={comparison} onReplay={replay}/>
             </>
-          )}
-        </>
+          ) : (
+            <NetworkReplay entry={entry} onPick={onPick} initial={initial} Modal={Modal}/>
+          )
       )}
     </>
   );
@@ -962,7 +968,7 @@ function SimPage({
         description={searching
           ? "按寻优范围比较候选方案。下方默认展示项目基线，选择候选可查看该方案的详细结果。"
           : selected
-            ? "按所选方案快照运行一次，查看性能、约束和瓶颈。"
+            ? "按所选方案快照运行一次，查看性能、约束和负载回放。"
             : "配置已固定，本次只评估当前组网。可在资源与网络建模中将参数加入寻优。"}
         actions={<><Btn icon={ChartNoAxesCombined} onClick={()=>changePage("compare")}>运行对比</Btn><Btn icon={History} onClick={openHistory}>历史任务</Btn></>}
       />
@@ -1114,7 +1120,7 @@ function SimPage({
                   ? analysis.result.baseIssues?.join("，") || "本次寻优没有可用的基线指标。"
                   : searching
                     ? "运行后将显示推荐方案、候选对比及项目基线明细。"
-                    : "运行后将显示当前方案的性能、约束校验和瓶颈诊断。"}
+                    : "运行后将显示当前方案的性能概览、性能分析和负载回放。"}
               />
             </Panel>
           )}
@@ -1258,6 +1264,7 @@ function ServiceMetrics({ service, names }) {
                   {service.profiles.length>1 && <strong>S{index+1}　</strong>}{row.deployment ? <Badge>{deploymentLabel(row.deployment)}</Badge> : <Badge>{names.domain(row.domain)}</Badge>} {row.model}
                   {row.roofline && <div className="muted">
                     {row.roofline.precision??"W8A8"} · KV {format(row.roofline.kvBytes / 2**20,2)} MiB/请求
+                    {row.prefillLimits && <> · Prefill 上限 {[...new Set(row.prefillLimits)].join(" / ")} 请求</>}
                     · Decode 上限 {[...new Set(row.activeLimits??[row.roofline.decodeMs.length])].join(" / ")} 序列
                   </div>}
                   {row.slotUtil && (

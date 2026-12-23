@@ -62,11 +62,13 @@ function details(entry, network) {
     const s=workload.services[i],prefix="S"+(i+1)+" · ";
     rows.push([prefix+"达标吞吐",fmt(p.goodput)+" 请求/s"],[prefix+"P99 TTFT / TPOT",fmt(p.ttft)+" / "+fmt(p.tpot)+" ms"]);
     if(!p.deployment)continue;
-    rows.push([prefix+"调度",(s.dispatch==="leastBusy"?"按负载":"轮转")+" / "+(s.batching==="static"?"静态":"连续")+
+    rows.push([prefix+"Prefill 组批",p.prefillLimits?
+      "上限 "+(s.prefillBatch??8)+" / 有效 "+[...new Set(p.prefillLimits)].join("、")+" / 等待 "+(s.prefillWaitMs??0)+" ms":"历史单请求"]);
+    rows.push([prefix+"分配 / Decode 组批",(s.dispatch==="leastBusy"?"按负载":"轮转")+" / "+(s.batching==="static"?"静态":"连续")+
       " / 等待 "+(s.batchWaitMs??0)+" ms / 活跃上限 "+s.decodeSlots],
       [prefix+"显存上限",(s.memoryPercent??100)+"%"],[prefix+"KV / 请求",p.roofline?fmt(p.roofline.kvBytes/2**20)+" MiB":"—"]);
     if(p.roofline && roles.every(([k])=>(p.deployment[k].pools?.length??1)===1)){
-      rows.push([prefix+"Prefill 单机参考",fmt(p.roofline.prefillMs)+" ms"],
+      rows.push([prefix+"Prefill 单机参考 · 单请求",fmt(p.roofline.prefillMs)+" ms"],
         [prefix+"Decode 单机参考 · 单请求 / 满批",fmt(p.roofline.decodeMs[0])+" / "+fmt(p.roofline.decodeMs.at(-1))+" ms"]);
     }
     for(const [role,label] of roles){

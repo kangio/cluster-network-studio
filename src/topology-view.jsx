@@ -278,6 +278,7 @@ export function ObjectGraphView({
   focus,
   clearFocus,
   edgeLoad,
+  nodeLoad,
 }) {
   const pattern = useId();
   const [localMode, setLocalMode] = useState("group");
@@ -291,6 +292,7 @@ export function ObjectGraphView({
     () => collect(graph, network, mode, focus, reserve),
     [graph, network, mode, focus, reserve],
   );
+  const nodeIds = new Map(nodes.map(node=>[node.key,node.ids]));
   const nameCounts = new Map();
   for (const node of nodes) {
     const key = JSON.stringify([node.lane, node.type, node.title]);
@@ -505,7 +507,7 @@ export function ObjectGraphView({
               const a = position(edge.a),
                 b = position(edge.b);
               const hot = selectedEdges.has(edge.key);
-              const load = edgeLoad?.(edge.ids);
+              const load = edgeLoad?.(edge.ids, nodeIds.get(edge.a), a.y <= b.y);
               return (
                 <g
                   key={edge.key}
@@ -548,6 +550,10 @@ export function ObjectGraphView({
                     strokeDasharray={edge.up ? undefined : "5 5"}
                     pointerEvents="none"
                   />
+                  {load?.motion.map(({reverse,level})=>(
+                    <path key={String(reverse)} d={edgePath(a,b)} fill="none" pointerEvents="none"
+                      className={"rp-motion level-"+level+(reverse?" reverse":"")} />
+                  ))}
                   {mode === "group" && (load || layout.bands.includes("core")) && a.y !== b.y && edges.length <= 10 && (
                     <g transform={`translate(${(a.x + b.x) / 2}, ${(a.y + b.y) / 2})`}>
                       <rect x={edge.distance?-53:-32} y="-10" width={edge.distance?106:64} height="19" rx="6" fill="#fff" stroke="#bdd3e3"/>
@@ -569,6 +575,7 @@ export function ObjectGraphView({
             })}
             {nodes.map((node) => {
               const { x, y, w, h } = position(node.key);
+              const activity = nodeLoad?.(node.ids);
               const [ink, background, border] = SWATCHES[node.type];
               const selected = selectedNodes.has(node.key);
               const duplicate =
@@ -614,6 +621,10 @@ export function ObjectGraphView({
                     stroke={selected ? "#6798df" : border}
                     strokeWidth="1.2"
                   />
+                  {activity && <g className="rp-node" transform={"translate("+(x+w/2-5)+" "+(y-h/2+1)+")"}>
+                    <rect x="-36" y="-9" width="72" height="18" rx="8" fill="#154e92"/>
+                    <text y="3.5" textAnchor="middle" fontSize="10" fill="white">{activity}</text>
+                  </g>}
                   <rect
                     x={x - w / 2 + 9}
                     y={y - h / 2 + 10}

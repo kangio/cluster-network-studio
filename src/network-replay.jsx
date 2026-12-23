@@ -4,6 +4,10 @@ import { ObjectGraphView } from "./topology-view.jsx";
 import { useTopology } from "./use-topology.js";
 import { activityAt } from "./request-window.js";
 import { frameAt, heatBands, heatColor, linkLabel, replayData } from "./replay.js";
+import { flowWindows, directions, nodeActivity } from "./replay-events.js";
+import { BatchSnapshot } from "./batch-snapshot.jsx";
+import { RequestTrace } from "./request-trace.jsx";
+import { ReplayTask } from "./replay-task.jsx";
 import "./network-replay.css";
 
 const fmt = (n, digits = 2) => n == null ? "—" : n.toLocaleString("zh-CN", {maximumFractionDigits:digits});
@@ -30,7 +34,7 @@ function stepPath(rows, values, end, max) {
   }).join("");
 }
 
-function Trend({rows, frame, seek, peak, link, duration, span, pd}) {
+function Trend({rows, frame, go, peak, link, duration, span, pd,time}) {
   const [mode, setMode] = useState("util");
   const util = mode === "util";
   const end = rows.at(-1).t;
@@ -50,9 +54,9 @@ function Trend({rows, frame, seek, peak, link, duration, span, pd}) {
     </div>
     <div className="rp-plot" onPointerDown={e=>{
       e.currentTarget.setPointerCapture(e.pointerId);
-      seek(frameAt(rows,pointerTime(e,end)));
+      go(pointerTime(e,end));
     }} onPointerMove={e=>{
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) seek(frameAt(rows,pointerTime(e,end)));
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) go(pointerTime(e,end));
     }}>
       <div className="rp-phase" style={{left:boundary+"%",right:Math.max(0,100-100*span/end)+"%"}}/>
       <span className="rp-y">{fmt(max,3)}{modes[mode][1]}</span>
@@ -60,6 +64,7 @@ function Trend({rows, frame, seek, peak, link, duration, span, pd}) {
         <path d={path} stroke={util?"#8098b7":"#215ac0"} />
         {selected && <path d={selected} stroke="#185ad0"/>}
       </svg>
+      <i className="rp-now" style={{left:time/end*100+"%"}}/>
       <i className="rp-cursor" style={{left:left+"%",width:width+"%"}}/>
       <div className="rp-ticks">{[0,.25,.5,.75,1].map(n=><span key={n}>{fmt(n*end,1)}</span>)}</div>
     </div>
@@ -93,7 +98,7 @@ function Matrix({groups, rows, frame, selected, peaks, choose, scale}) {
       {links.map(link=>{
         const index = peaks.get(link.id);
         return <div className={"rp-row"+(selected===link?" active":"")} key={link.id}>
-          <button className="rp-name" title={link.a+" ↔ "+link.b} onClick={()=>choose(link,frame)}>
+          <button className="rp-name" title={link.a+" ↔ "+link.b} onClick={()=>choose(link,frame,false)}>
             {linkLabel(link)}{linkLabel(link)!==link.id && <small>{link.id}</small>}
           </button>
           <span><i style={{background:heatColor(link.down?null:link.series[frame]*scale)}}/>{link.down?"停用":pct(link.series[frame])}</span>
@@ -115,7 +120,7 @@ function Matrix({groups, rows, frame, selected, peaks, choose, scale}) {
   </div>;
 }
 
-function LoadTopology({config, links, frame, selected, choose, scale}) {
+function LoadTopology({config, links, frame, selected, choose, scale, motion, activity}) {
   const {data,error} = useTopology(config);
   const graph = useMemo(()=>data && {...data.graph,links},[data,links]);
   const byId = useMemo(()=>new Map(links.map(l=>[l.id,l])),[links]);
@@ -124,10 +129,28 @@ function LoadTopology({config, links, frame, selected, choose, scale}) {
   const fromIds = ids=>hottest(ids.map(id=>byId.get(id)).filter(Boolean));
   if (!graph) return <div className="panel-body">{error || "正在加载评估快照拓扑…"}</div>;
   return <ObjectGraphView graph={graph} selection={{type:"link",ids:[selected.id]}}
-    edgeLoad={ids=>{
+    nodeLoad={ids=>{
+      const counts={prefill:new Set(),decode:new Set(),queue:new Set()};
+      for(const id of ids) {
+        const host=activity.get(id);
+        if(host) for(const key of Object.keys(counts)) for(const q of host[key]) counts[key].add(q);
+      }
+      return [counts.prefill.size && "P "+counts.prefill.size,counts.decode.size && "D "+counts.decode.size,
+        counts.queue.size && "排 "+counts.queue.size].filter(Boolean).join(" ");
+    }}
+    edgeLoad={(ids,first,fromFirst)=>{
+      const levels=[0,0];
+      for(const id of ids) {
+        const mark=motion.get(id);
+        if(!mark)continue;
+        const reversed=first.includes(byId.get(id).a)!==fromFirst;
+        levels[0]=Math.max(levels[0],reversed?mark.ba:mark.ab);
+        levels[1]=Math.max(levels[1],reversed?mark.ab:mark.ba);
+      }
       const l=fromIds(ids);
       const label=l.down?"停用":pct(l.series[frame]);
-      return {color:heatColor(l.down?null:l.series[frame]*scale),title:l.id+" · "+label,label};
+      return {color:heatColor(l.down?null:l.series[frame]*scale),title:l.id+" · "+label,label,
+        motion:levels.map((level,i)=>({level,reverse:i===1})).filter(m=>m.level)};
     }}
     onSelect={item=>{
       const l = ["edge","link"].includes(item.type) ? fromIds(item.ids) :
@@ -136,18 +159,37 @@ function LoadTopology({config, links, frame, selected, choose, scale}) {
     }}/>;
 }
 
-export function NetworkReplay({entry,onPick}) {
+export function NetworkReplay({entry,onPick,initial,Modal}) {
   const {result,input} = entry;
   const {links,series:rows,timeline} = result;
   const data = useMemo(()=>replayData(links,rows),[links,rows]);
-  const [frame,setFrame] = useState(data.peak);
+  const windows = useMemo(()=>flowWindows(timeline,rows),[timeline,rows]);
+  const byId = useMemo(()=>new Map(links.map(l=>[l.id,l])),[links]);
+  const requests = useMemo(()=>new Map(timeline?.requests.map(r=>[r.id,r])),[timeline]);
+  const [origin] = useState(()=>{
+    const i=initial?.frame ?? data.peak;
+    const link=initial?.link ?? data.busiest[i] ?? links[0];
+    const flow=windows[i]?.find(f=>f.path.includes(link?.id));
+    const request=requests.get(initial?.requestId ?? flow?.members[0]) ?? timeline?.requests[0];
+    if(initial?.requestId && request) return {
+      time:(initial.metric==="tpot" ? request.first : request.ready) ?? request.arrival,
+      request,link:byId.get(request.path?.[0])??link,
+    };
+    return {link,request,time:flow?Math.max(startOf(rows,i),flow.start):startOf(rows,i)};
+  });
+  const [time,setTime]=useState(origin.time);
+  const [request,setRequest]=useState(origin.request);
+  const frame=frameAt(rows,time);
+  const flows=windows[frame]??[];
+  const motion=useMemo(()=>directions(flows,byId,request?.id,time),[flows,byId,request,time]);
+  const activity=useMemo(()=>nodeActivity(timeline,time),[timeline,time]);
   const [playing,setPlaying] = useState(false);
-  const [speed,setSpeed] = useState(1);
+  const [speed,setSpeed] = useState(.25);
   const [network,setNetwork] = useState("");
-  const [topology,setTopology] = useState(false);
+  const [topology,setTopology] = useState(!!result.objectModel);
   const [relative,setRelative] = useState(false);
   const scale = relative && data.max[data.peak] ? 100/data.max[data.peak] : 1;
-  const [selected,setSelected] = useState(data.busiest[data.peak] ?? links[0]);
+  const [selected,setSelected] = useState(origin.link);
   const visible = useMemo(()=>network?links.filter(l=>l.network===network):links,[network,links]);
   const groups = useMemo(()=>data.groups.map(([name,list])=>[name,network?list.filter(l=>l.network===network):list])
     .filter(([,list])=>list.length),[data,network]);
@@ -162,67 +204,78 @@ export function NetworkReplay({entry,onPick}) {
     return {highs,active:active.length};
   },[selected,data]);
   const last = rows.length-1;
+  const span=result.span;
   useEffect(()=>{
     if(!playing) return;
-    if(frame>=last) { setPlaying(false); return; }
-    const timer=setTimeout(()=>setFrame(i=>Math.min(last,i+1)),200/speed);
-    return ()=>clearTimeout(timer);
-  },[playing,frame,last,speed]);
+    const begin=performance.now();
+    const offset=time;
+    const timer=setInterval(()=>setTime(Math.min(span,offset+(performance.now()-begin)*speed)),50);
+    return ()=>clearInterval(timer);
+  },[playing,speed,span]);
+  useEffect(()=>{if(time>=span)setPlaying(false);},[time,span]);
+  const go=t=>{setPlaying(false);setTime(Math.max(0,Math.min(span,t)));};
+  const seek=i=>go(startOf(rows,i));
+  const select=(id,t)=>{
+    const q=requests.get(id);
+    if(!q)return;
+    setRequest(q);
+    go(t??q.arrival);
+    const first=byId.get(q.path?.[0]);
+    if(first && (q!==request || t===q.ready) && !q.path.includes(selected?.id)) {setSelected(first);setNetwork("");}
+  };
+  const clock=request && {request,time,select,go};
+  const jumpFlow=f=>{
+    const id=f.members.includes(request?.id)?request.id:f.members[0];
+    if(id) setRequest(requests.get(id)??request);
+    go(f.start);
+  };
+  const choose=(link,i,atFlow=true)=>{
+    setSelected(link);
+    const f=atFlow && windows[i].find(f=>f.path.includes(link.id));
+    if(f) {
+      setRequest(requests.get(f.members[0])??request);
+      go(Math.max(startOf(rows,i),f.start));
+    } else if(i===frame && !atFlow) go(time);
+    else seek(i);
+  };
   if(!selected || !rows.length) return <div className="notice">本次仿真没有链路采样。</div>;
-  const seek = i=>{setPlaying(false);setFrame(i);};
-  const choose = (link,i)=>{setSelected(link);seek(i);};
   const peak = data.peaks.get(selected.id);
   const sources = selected.windowSources?.[frame] ?? [];
   const other = selected.windowOtherMB?.[frame] ?? 0;
   const duration = input.workload.mode==="service" ? input.workload.seconds*1000 : input.workload.duration;
-  const counts = timeline && activityAt(timeline.requests,timeline.cutoff,(startOf(rows,frame)+rows[frame].t)/2);
+  const counts = timeline && activityAt(timeline.requests,timeline.cutoff,time);
   const networks = [...new Set(links.map(l=>l.network).filter(Boolean))];
-  return <section className="panel replay">
+  return <section className={"panel replay"+(playing?" running":"")}>
     <div className="panel-head">
-      <div><h2>网络负载回放</h2><p>{result.engine?"50 ms 窗口 · 单向平均利用率取较大方向":"每个采样窗口内的单向峰值"} · 点击曲线或拖动时间轴查看同一窗口的全网负载</p></div>
+      <div><h2>负载回放</h2><p>{result.engine?"50 ms 窗口 · 单向平均利用率取较大方向":"每个采样窗口内的单向峰值"} · 点击曲线或拖动时间轴查看同一窗口的全网负载</p></div>
       <button className="btn" disabled={!data.busiest[data.peak]} onClick={()=>{
         setNetwork("");choose(data.busiest[data.peak],data.peak);
       }}>全网峰值 {pct(data.max[data.peak])} · {interval(rows,data.peak)}</button>
     </div>
     <div className="rp-controls">
+      <button className="text-button" onClick={()=>go(0)}>回到起点</button>
       <button disabled={frame===0} aria-label="上一窗口" onClick={()=>seek(frame-1)}><SkipBack size={15}/></button>
-      <button className="btn primary" disabled={!last} onClick={()=>{
-        if(!playing && frame===last) setFrame(0);
+      <button className="btn primary" disabled={!span} onClick={()=>{
+        if(!playing && time>=span) setTime(0);
         setPlaying(!playing);
       }}>{playing?<Pause size={14}/>:<Play size={14}/>}{playing?"暂停":"播放"}</button>
       <button disabled={frame===last} aria-label="下一窗口" onClick={()=>seek(frame+1)}><SkipForward size={15}/></button>
       <select aria-label="回放速度" value={speed} onChange={e=>setSpeed(+e.target.value)}>
-        {[.5,1,2,4].map(n=><option value={n} key={n}>{n*5} 窗/秒</option>)}
+        {[.001,.01,.1,.25,1,2].map(n=><option value={n} key={n}>{n}×</option>)}
       </select>
-      <input type="range" min="0" max={last} value={frame} aria-label="回放窗口" aria-valuetext={interval(rows,frame)} onChange={e=>seek(+e.target.value)}/>
-      <strong>{interval(rows,frame)}</strong>
-    </div>
-    <div className="rp-body">
-      <Trend pd={!!result.engine} rows={rows} frame={frame} peak={data.max} link={selected} seek={seek} duration={duration} span={result.span}/>
-      <div className="rp-inspector">
-        <div className="rp-line"><b>{linkLabel(selected)}</b><button className="text-button" onClick={()=>{setPlaying(false);onPick(selected);}}>全程详情</button></div>
-        <p>{selected.id} · {selected.gbps} Gbps · {selected.a} ↔ {selected.b}</p>
-        <div className="rp-line"><strong>{selected.down?"停用":pct(selected.series[frame])}</strong>
-          {peak!=null && <button className="text-button" onClick={()=>choose(selected,peak)}>峰值 {pct(selected.peak)} · {interval(rows,peak)}</button>}</div>
-        <div className="rp-line">
-          <span>活跃 {stats.active} / {rows.length} 窗 · 峰值 {stats.highs.length} 窗</span>
-          {stats.highs.length>1 && <button className="text-button" onClick={()=>seek(stats.highs.find(i=>i>frame)??stats.highs[0])}>下一峰值 →</button>}
-        </div>
-        <b>本窗口流量来源{sources.length>0 && " · 合计 "+fmt(sources.reduce((sum,[,mb])=>sum+mb,other),3)+" MB"}</b>
-        {sources.length ? sources.map(([name,amount])=><div key={name} className="rp-line"><span>{name}</span><b>{fmt(amount,3)} MB</b></div>) :
-          <p>{selected.series[frame]>0?"当前服务未提供分窗来源，可查看全程详情。":"本窗口无传输"}</p>}
-        {other>0 && <div className="rp-line"><span>其他来源</span><b>{fmt(other,3)} MB</b></div>}
-      </div>
+      <input type="range" min="0" max={span} step="any" value={time} aria-label="回放时间" aria-valuetext={fmt(time,4)+" ms"} onChange={e=>go(+e.target.value)}/>
+      <strong>{fmt(time,4)} / {fmt(span)} ms</strong>
     </div>
     <div className="rp-activity">
+      <b>{interval(rows,frame)}</b>
       <span>全网活跃链路 <b>{links.filter(l=>!l.down && l.series[frame]>0).length}</b></span>
       <span>最忙链路之一 <b>{data.busiest[frame]?.id ?? "—"}</b></span>
-      {counts && <span>窗口中点在途请求　排队 <b>{counts.queue}</b>　Prefill <b>{counts.compute}</b>　KV 交接 <b>{counts.network}</b>　Decode <b>{counts.decode}</b></span>}
+      {counts && <span>此刻在途请求　排队 <b>{counts.queue}</b>　Prefill <b>{counts.compute}</b>　KV 交接 <b>{counts.network}</b>　Decode <b>{counts.decode}</b></span>}
     </div>
     <div className="rp-switch">
       <div className="segmented">
+        {result.objectModel && <button className={topology?"selected":""} onClick={()=>setTopology(true)}>组网流量</button>}
         <button className={!topology?"selected":""} onClick={()=>setTopology(false)}>链路 × 时间热力图</button>
-        {result.objectModel && <button className={topology?"selected":""} onClick={()=>setTopology(true)}>拓扑热力图</button>}
       </div>
       {networks.length>1 && <select aria-label="热力图网络" value={network} onChange={e=>{
         const n=e.target.value; setNetwork(n);
@@ -235,7 +288,34 @@ export function NetworkReplay({entry,onPick}) {
       <div className="rp-key">{heatBands.map(([,color,label])=><span key={label}><i style={{background:color}}/>{label}</span>)}</div>
     </div>
     {relative && <div className="rp-relative">色阶表示相对强度，当前全网峰值 {pct(data.max[data.peak])} 对应色阶 100%。文字仍显示实际利用率。</div>}
-    {topology ? <LoadTopology scale={scale} config={input.config} links={visible} selected={selected} frame={frame} choose={choose}/> :
-      <Matrix scale={scale} groups={groups} rows={rows} frame={frame} selected={selected} peaks={data.peaks} choose={choose}/>}
+    {timeline?.flows?.truncatedAt!=null && <p className="rp-relative">流段记录达到上限，仅回放 {fmt(timeline.flows.truncatedAt)} ms 前的方向与瞬时速率，窗口统计覆盖全程。</p>}
+    {!timeline && <div className="rp-guide">此模型按采样窗口回放链路负载，不含逐请求执行事件。</div>}
+    {topology && timeline?.flows && <div className="rp-guide">虚线表示窗口内传输方向 · 青色为此刻活跃流 · 紫色为所选请求的活跃流 · 节点显示执行和排队请求数</div>}
+    {topology && <div className={clock?"rp-stage-layout":""}>
+      <LoadTopology scale={scale} config={input.config} links={visible} selected={selected} frame={frame}
+        choose={(l,i)=>choose(l,i,false)} motion={motion} activity={activity}/>
+      {clock && <ReplayTask timeline={timeline} clock={clock} flows={flows} link={selected} jumpFlow={jumpFlow}/>}
+    </div>}
+    {!topology && <Matrix scale={scale} groups={groups} rows={rows} frame={frame} selected={selected} peaks={data.peaks} choose={choose}/>}
+    {clock && (timeline.prefillBatches?<BatchSnapshot {...{timeline,span,clock}}/>:
+      <p className="rp-guide">这份结果没有 Prefill 批次记录，重新运行评估后可查看实例与批次。</p>)}
+    {clock && <RequestTrace result={result} Modal={Modal} onPick={onPick} clock={clock}/>}
+    <div className="rp-body">
+      <Trend pd={!!result.engine} rows={rows} frame={frame} peak={data.max} link={selected} go={go} time={time} duration={duration} span={result.span}/>
+      <div className="rp-inspector">
+        <div className="rp-line"><b>{linkLabel(selected)}</b><button className="text-button" onClick={()=>{setPlaying(false);onPick(selected);}}>全程详情</button></div>
+        <p>{selected.id} · {selected.gbps} Gbps · {selected.a} ↔ {selected.b}</p>
+        <div className="rp-line"><strong>{selected.down?"停用":pct(selected.series[frame])}</strong>
+          {peak!=null && <button className="text-button" onClick={()=>choose(selected,peak)}>峰值 {pct(selected.peak)} · {interval(rows,peak)}</button>}</div>
+        <div className="rp-line">
+          <span>活跃 {stats.active} / {rows.length} 窗 · 峰值 {stats.highs.length} 窗</span>
+          {stats.highs.length>1 && <button className="text-button" onClick={()=>choose(selected,stats.highs.find(i=>i>frame)??stats.highs[0])}>下一峰值 →</button>}
+        </div>
+        <b>本窗口流量来源{sources.length>0 && " · 合计 "+fmt(sources.reduce((sum,[,mb])=>sum+mb,other),3)+" MB"}</b>
+        {sources.length ? sources.map(([name,amount])=><div key={name} className="rp-line"><span>{name}</span><b>{fmt(amount,3)} MB</b></div>) :
+          <p>{selected.series[frame]>0?"当前服务未提供分窗来源，可查看全程详情。":"本窗口无传输"}</p>}
+        {other>0 && <div className="rp-line"><span>其他来源</span><b>{fmt(other,3)} MB</b></div>}
+      </div>
+    </div>
   </section>;
 }

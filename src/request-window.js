@@ -35,9 +35,11 @@ export function activityAt(requests,cutoff,t) {
   return counts;
 }
 function overlap(a,b,c,d){ return a!=null && c!=null && a<b && c<d && a<d && c<b; }
-export function relatedRequests({requests,steps,routes,cutoff},r) {
+export function relatedRequests({requests,steps,routes,cutoff,prefillBatches,openSteps},r) {
+  const prompt=new Set(prefillBatches?.[r.producer]?.[r.pBatch]?.members);
   const batch=new Set();
-  for(const step of steps[r.consumer]){
+  for(const step of [...steps[r.consumer],openSteps?.[r.consumer]]){
+    if(!step)continue;
     if(step.members.includes(r.id)) for(const id of step.members)batch.add(id);
   }
   const waiting=new Set(r.waitingOn);
@@ -47,6 +49,7 @@ export function relatedRequests({requests,steps,routes,cutoff},r) {
     const tags=[];
     if(q.producer===r.producer && overlap(r.arrival,r.start??endOf(r,cutoff),q.start,q.ready??endOf(q,cutoff)))
       tags.push("同一 Prefill 实例在执行");
+    if(prompt.has(q.id))tags.push("Prefill 同批");
     if(batch.has(q.id))tags.push("Decode 同批");
     if(q.consumer===r.consumer && overlap(r.received,r.decodeStart??endOf(r,cutoff),q.decodeStart,endOf(q,cutoff)))
       tags.push("等待 Decode 时在执行");

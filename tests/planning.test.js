@@ -6,6 +6,8 @@ import { activityAt, concurrency, stagesOf, relatedRequests } from "../src/reque
 import { serviceProfile } from "../src/service.js";
 import { normalizeBundle } from "../src/roofline.js";
 import { evaluationMode, evaluationResult, planningApi } from "../src/planning.js";
+import { flowWindows, directions, peakInfo, taskAt, nodeActivity } from "../src/replay-events.js";
+import { batchLanes, snapshotAt } from "../src/batch-snapshot.js";
 import { frameAt, replayData } from "../src/replay.js";
 import single from "./single-cluster.json" with {type:"json"};
 import { crossClusterProject } from "../src/project-presets.js";
@@ -219,6 +221,16 @@ test("rank DAG maps TP and EP onto physical routes, actual collective time recon
   const result=await simulate(c,w,example.limits);
   assert.equal(result.service.profiles[0].completed,2);
   assert.ok(result.dag.trafficBytes.tp_reduce_scatter>0 && result.dag.trafficBytes.ep_dispatch>0);
+  const trace=result.timeline.flows;
+  const bytes={};
+  for(const [a,b,rate,route,group] of trace.segments) {
+    const kind=trace.routes[route][2];
+    if(kind==="KV") continue;
+    assert.ok(trace.batches[group].length>0);
+    bytes[kind]=(bytes[kind]??0)+(b-a)*rate*1e6;
+  }
+  for(const [kind,total] of Object.entries(result.dag.trafficBytes))
+    assert.ok(Math.abs(bytes[kind]-total)<total*1e-6);
   assert.ok(result.dag.routes.every(r=>r.path.length===2 && r.path.every(k=>k.includes("access"))));
   assert.ok(result.links.some(l=>l.types.tp_all_gather>0 && l.types.KV>0));
   for(const metric of ["ttft","tpot","e2e"]){
@@ -509,4 +521,110 @@ test("PD replay recovers the first peak, window source and MB transferred across
   assert.ok(remainder>0);
   const totals=Object.values(access.windowSources).flat().reduce((sum,[,mb])=>sum+mb,remainder);
   assert.ok(Math.abs(totals-access.types.KV)<.001);
+});
+
+test("replay links request, DAG step and directional flow on one simulation clock",async()=>{
+  const r=await run(example.workload), t=r.timeline;
+  const link=r.links.find(l=>l.id==="P-up-3");
+  const peak=peakInfo(link,r.series);
+  const windows=flowWindows(t,r.series);
+  const f=windows[peak.first].find(f=>f.path.includes(link.id));
+  const q=t.requests.find(q=>q.id===f.members[0]);
+  assert.equal(f.start,q.ready);
+  assert.equal(f.end,q.wireEnd);
+  assert.equal(taskAt(t,q,q.start).kind,"compute");
+  assert.equal(taskAt(t,q,q.ready).label,"KV 传输");
+  assert.equal(taskAt(t,q,q.wireEnd).label,"传播与交接");
+  assert.equal(taskAt(t,q,q.decodeStart).label,"Decode · 第 1 个 token");
+  assert.equal(taskAt(t,q,q.end).label,"已完成");
+  assert.ok(nodeActivity(t,q.start).get(q.src).prefill.includes(q.id));
+  const map=new Map(r.links.map(l=>[l.id,l]));
+  const moves=directions([f],map,q.id,f.start);
+  assert.equal(moves.get(q.path[0]).ab,3);
+  assert.equal(moves.get(q.path.at(-1)).ba,3);
+  assert.equal(directions([f],map,q.id,f.end).get(q.path[0]).ab,1);
+  const shared=t.steps.flat().find(s=>s.members.length>=2 && s.count>1);
+  const member=t.requests.find(r=>r.id===shared.members[1]);
+  const task=taskAt(t,member,shared.start+1.5*shared.interval);
+  assert.equal(task.members,shared.members);
+  assert.equal(task.origin,shared.start+shared.interval);
+  assert.equal(task.batch,shared.members.length);
+});
+
+test("split transfers appear in overlapping windows only",()=>{
+  const flows={segments:[[15,100,4,0,0],[100,108,2,0,0]],
+    routes:[["a","b","KV",["port"]]],batches:[["r1"]]};
+  const rows=[{t:50},{t:100},{t:150}];
+  const bins=flowWindows({flows},rows);
+  assert.deepEqual(bins.map(bin=>bin.map(f=>f.rate)),[[4],[4],[2]]);
+  assert.deepEqual(peakInfo({peak:95,series:[95,0,95]},rows),
+    {first:0,start:0,end:50,count:2,duration:100});
+});
+
+
+test("runtime PD · actual Prefill members, handoff and synchronized Decode snapshots",async()=>{
+  const w=structuredClone(example.workload);
+  Object.assign(w.services[0],{prefillBatch:2,prefillWaitMs:300});
+  const result=await run(w);
+  const profile=result.service.profiles[0];
+  assert.equal(profile.scheduler,"runtime.scheduler_vllm.Scheduler");
+  assert.deepEqual(profile.prefillLimits,[2,2,2]);
+  const t=result.timeline,lanes=batchLanes(t);
+  const snapshot=time=>snapshotAt(t,lanes,time);
+  const [p]=t.prefillBatches[0],a=t.requests[0],b=t.requests[3];
+  assert.deepEqual(p.members,[a.id,b.id]);
+  assert.equal(p.start,b.arrival);
+  assert.equal(p.tokens,2*w.services[0].input);
+  assert.deepEqual(snapshot(a.arrival).instances[0].waiting,[a]);
+  assert.equal(snapshot(a.arrival).totals.future,59);
+  const running=snapshot(p.start);
+  assert.equal(running.instances[0].batch.index,0);
+  assert.equal(running.instances[0].waiting.length,0);
+  assert.deepEqual(running.rows[3].task.members,p.members);
+  assert.ok(relatedRequests(t,a).get(b.id).includes("Prefill 同批"));
+  for (const q of [a,b]){
+    assert.equal(q.start,p.start);
+    assert.equal(q.ready,p.end);
+    assert.equal(q.pCost.prefillBatch,2);
+    assert.equal(q.pCost.execution,a.pCost.execution);
+    assert.ok(q.ready<q.received && q.received<=q.decodeStart);
+    assert.equal(taskAt(t,q,p.end).kind,"network");
+    assert.equal(taskAt(t,q,q.first).token,2);
+    assert.equal(taskAt(t,q,q.end).label,"已完成");
+  }
+  assert.notDeepEqual(a.path,b.path);
+  const resultOps=await fetch("/api/roofline/operators?batch=0&width=1&prefillBatch=2",
+    {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(t.shapes[0][0])});
+  const ops=await resultOps.json();
+  assert.ok(Math.abs(ops.at(-1)[3]-(p.end-p.start))<1e-6);
+  const d=t.steps[0].find(s=>s.members.length>1);
+  const instant=snapshot(d.start);
+  const lane=instant.instances.find(x=>x.id==="D1");
+  assert.deepEqual(lane.batch.members,d.members);
+  assert.ok(lane.added.length);
+  for(const id of d.members) {
+    const {task,q}=instant.rows.find(row=>row.q.id===id);
+    assert.equal(task.token,d.index-q.firstStep+1);
+    assert.equal(task.batch,d.members.length);
+  }
+  assert.equal(snapshot(result.span).totals.done,t.requests.length);
+  w.services[0].prefillBatch=1;
+  const one=await run(w);
+  assert.ok(one.timeline.prefillBatches.flat().every(p=>p.members.length===1));
+  assert.equal(one.timeline.requests[0].start,a.arrival);
+  w.services[0].prefillBatch=1.5;
+  await assert.rejects(validate(config,w),/Prefill/);
+});
+
+test("replay · unfinished work stays visible until cutoff without publishing a token",()=>{
+  const q={id:"0:0",arrival:0,start:0,ready:1,received:2,decodeStart:2,firstStep:0,
+    consumer:0,producer:0,pBatch:0,status:"decode",tokens:0};
+  const t={requests:[q],steps:[[]],openSteps:[{start:2,index:0,members:[q.id]}],cutoff:5,
+    prefillBatches:[[{start:0,end:1,tokens:32,members:[q.id]}]]};
+  const lanes=batchLanes(t);
+  assert.equal(snapshotAt(t,lanes,2).instances[1].batch.unfinished,true);
+  assert.equal(taskAt(t,q,4).token,1);
+  assert.equal(snapshotAt(t,lanes,5).totals.stopped,1);
+  assert.equal(snapshotAt(t,lanes,5).instances[1].batch,null);
+  assert.equal(q.tokens,0);
 });

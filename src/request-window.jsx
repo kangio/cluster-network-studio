@@ -6,7 +6,7 @@ const fmt = n => n.toLocaleString("zh-CN",{maximumFractionDigits:2});
 const height=29;
 const clamp=(x,max)=>Math.max(0,Math.min(max,x));
 
-export function RequestWindow({result,selected,select,inspect}){
+export function RequestWindow({result,selected,select,inspect,now}){
   const {timeline,span}=result;
   const {requests,cutoff}=timeline;
   const [view,setView]=useState({left:0,width:span});
@@ -32,6 +32,9 @@ export function RequestWindow({result,selected,select,inspect}){
     const w=Math.min(span,Math.max(1,size));
     setView({left:clamp(center-w/2,span-w),width:w});
   }
+  useEffect(()=>{
+    if(now!=null && (now<left || now>right)) zoom(width, now);
+  },[now]);
   function locate(){
     const stop=endOf(selected,cutoff);
     zoom(Math.max(5,(stop-selected.arrival)*1.2),(selected.arrival+stop)/2);
@@ -95,6 +98,7 @@ export function RequestWindow({result,selected,select,inspect}){
           <path d={overview.path}/>
         </svg>
         <i style={{left:left/span*100+"%",width:width/span*100+"%"}}/>
+        <em className="playhead" style={{left:now/span*100+"%"}}/>
       </div>
       <span>{fmt(width)} ms</span>
     </div>
@@ -115,12 +119,20 @@ export function RequestWindow({result,selected,select,inspect}){
           return <button key={r.id} className={"window-row window-request"+(notes?" peer":"")}
             aria-pressed={r===selected} style={{top:(first+i)*height,height}}
             title={["#"+r.id+"　"+result.service.profiles[r.service??0].model+"　"+r.src+" → "+r.dst,...(notes??[]),...stages.map(s=>s.label+" "+fmt(s.b-s.a)+" ms")].join("\n")}
-            onClick={()=>select(r.id)} onDoubleClick={()=>inspect(r.id)}>
-            <span><u title="打开单请求明细" onClick={()=>inspect(r.id)}>#{r.id}</u><small>P{r.producer+1} D{r.consumer+1}</small></span>
+            onClick={e=>{
+              const track=e.target.closest(".window-track");
+              if(!track || !e.detail) return select(r.id);
+              const rect=track.getBoundingClientRect();
+              const at=left+(e.clientX-rect.left)*width/rect.width;
+              const segment=stages.find(s=>s.label===e.target.dataset.stage);
+              select(r.id,segment && (at<segment.a || at>=segment.b)?(segment.a+segment.b)/2:at);
+            }} onDoubleClick={()=>inspect(r.id)}>
+            <span><u title="打开单请求明细" onClick={e=>{e.stopPropagation();inspect(r.id)}}>#{r.id}</u><small>P{r.producer+1} D{r.consumer+1}</small></span>
             <span className="window-track">
-              {stages.filter(s=>s.a<right && s.b>left).map(({a,b,kind,label})=><i key={label} className={kind}
+              {stages.filter(s=>s.a<right && s.b>left).map(({a,b,kind,label})=><i key={label} data-stage={label} className={kind}
                 title={label+"　"+fmt(a)+" – "+fmt(b)+" ms"}
                 style={{left:clamp(a-left,width)/width*100+"%",width:(Math.min(b,right)-Math.max(a,left))*100/width+"%"}}/>)}
+              {now>=left && now<=right && <em className="playhead" style={{left:(now-left)/width*100+"%"}}/>}
               {pointer!=null && <em style={{left:pointer*100+"%"}}/>}
               {r.first>=left && r.first<right && <b title={"首 token "+fmt(r.first)+" ms"} style={{left:(r.first-left)/width*100+"%"}}/>}
             </span>

@@ -13,7 +13,7 @@ const fmt=v=>v.toLocaleString("zh-CN",{maximumFractionDigits:4});
 const name=k=>k.startsWith("sw/")?"交换机 "+k.slice(3):"链路 "+k.slice(3);
 const captions={ttft:"P99 TTFT",tpot:"P99 TPOT",e2e:"P99 端到端"};
 const classify=k=>k.endsWith("Queue")||k.endsWith("Wait")?"queue":k.startsWith("kv")||k.endsWith("Remote")||k.endsWith("Local")||["forwarding","propagation"].includes(k)?"network":k.startsWith("decode")?"decode":"compute";
-export function Attribution({result,onPick,select}) {
+export function Attribution({result,onPick,select,onReplay}) {
   const [metric,setMetric]=useState("ttft");
   const [all,setAll]=useState(false);
   const [scope,setScope]=useState("");
@@ -38,7 +38,8 @@ export function Attribution({result,onPick,select}) {
     {point && <div className="attribution-grid">
       <div>
         <div className="trace-tools"><strong>{captions[metric]}　{fmt(point.total)} ms</strong>
-          <button className="text-button" onClick={()=>select(point.request,metric!=="ttft")}>定位请求 #{point.request} →</button></div>
+          <button className="text-button" onClick={()=>select(point.request,metric!=="ttft")}>请求 #{point.request} 明细</button>
+          <button className="text-button" onClick={()=>onReplay({requestId:point.request,metric})}>回放请求 →</button></div>
         {parts.slice(0,all?undefined:5).map(([k,v])=><div className="trace-line" key={k}>
           <span>{labels[k]}</span><div className="trace-range"><i className={classify(k)} style={{width:100*v/point.total+"%"}}/></div>
           <b>{fmt(v)} ms</b><span>{(100*v/point.total).toFixed(1)}%</span></div>)}

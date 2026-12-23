@@ -6,12 +6,14 @@ import {SERVICE_FIELDS,SERVICE_REQUEST_LIMIT,serviceProfile} from "./service.js"
 import "./service-editor.css";
 
 const roleNames={prefill:"Prefill",decode:"Decode"};
-const defaults={decodeSlots:8,batchWaitMs:0,transferMs:0,memoryPercent:100,precision:"W8A8",dispatch:"roundRobin",batching:"continuous"};
+const defaults={prefillBatch:8,prefillWaitMs:0,decodeSlots:8,batchWaitMs:0,transferMs:0,memoryPercent:100,precision:"W8A8",dispatch:"roundRobin",batching:"continuous"};
 const fields=Object.fromEntries([
   ...SERVICE_FIELDS,
   ["input","输入长度","token",1,100000],["output","输出长度","token",2,10000],
-  ["decodeSlots","每实例最大活跃请求数","请求",1,128],
-  ["batchWaitMs","空闲时最长组批等待","ms",0,1000,.1],
+  ["prefillBatch","Prefill 最大批量","请求",1,128],
+  ["prefillWaitMs","Prefill 空闲组批等待","ms",0,1000,.1],
+  ["decodeSlots","Decode 最大活跃序列","请求",1,128],
+  ["batchWaitMs","Decode 空闲组批等待","ms",0,1000,.1],
   ["memoryPercent","单卡显存使用上限","%",10,100],
   ["transferMs","KV 收发处理时间","ms/请求",0,10000,.001],
 ].map(([key,label,suffix,min,max,step])=>[key,{label,suffix,min,max,step}]));
@@ -147,10 +149,10 @@ export function ServiceLoad({workload:w,update,names,topologyModel:model,Field,S
           <div className="form-grid three">
             {pd?<>{select("dispatch","请求分配",[["roundRobin","轮转分配"],["leastBusy","按负载分配"]])}
               {select("batching","Decode 组批",[["continuous","连续组批"],["static","静态组批"]])}
-              {input("batchWaitMs")}{input("transferMs")}</>:<>{input("readMB")}{input("background")}</>}
+              {input("prefillBatch")}{input("prefillWaitMs")}{input("batchWaitMs")}{input("transferMs")}</>:<>{input("readMB")}{input("background")}</>}
             {input("memoryPercent")}
           </div>
-          {pd&&<p>每实例最大活跃请求数限制 Decode 批量，显存不足时自动缩小。空闲实例可等待新请求，满批即启动。KV 收发处理时间每次交接加一次。</p>}
+          {pd&&<p>Prefill 按完整输入组批，Decode 按步生成。两端上限均按实例计算，显存不足时自动下调。空闲时等待 0 ms 表示立即启动，有积压仍会组批。等待期间满批提前启动。KV 收发处理时间每次交接加一次。</p>}
         </details>
       </div>}
     </div>

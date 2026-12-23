@@ -60,3 +60,49 @@
 .rp-relative { padding:0 20px 12px; font-size:12px; color:#795314 }
 .rp-trend .segmented { max-width:100% }
 .rp-body .rp-inspector { min-height:245px }
+
+.panel.replay { overflow:visible }
+.replay .rp-controls { position:sticky; top:64px; z-index:6; background:#f3f7fc; box-shadow:0 2px 5px #1c33520a }
+.rp-controls strong { min-width:164px }
+.rp-stage-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(290px,31%); gap:0 4px; padding-right:18px; align-items:start }
+.rp-stage-layout .topology-canvas { min-width:0 }
+.rp-stage-layout .topology-scroll svg { max-height:380px }
+.rp-guide { margin:0 18px 12px; color:#5a6e89; font-size:11px }
+.rp-task { background:#f6f9fd; border:1px solid var(--line); padding:14px; border-radius:7px; overflow-wrap:anywhere; max-height:450px; overflow:auto }
+.rp-task select { max-width:100%; font-size:12px }
+.rp-task strong { color:#154e92; font-size:14px }
+.rp-task .rp-line { gap:7px; margin-bottom:9px }
+.rp-task p,.rp-task details { margin:9px 0; line-height:1.6 }
+.rp-task summary { cursor:pointer; color:var(--blue) }
+.rp-task .text-button { font-size:12px; margin-right:4px }
+.rp-stages { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:12px 0 }
+.rp-stages button { background:#e9eef6; padding:6px 8px; border-radius:5px; color:#576780; font-size:11px }
+.rp-stages button+button:before { content:"› "; font-weight:bold }
+.rp-stages button.done { background:#dcf3ec; color:#08745d }
+.rp-stages button.current { background:#205cc3; color:white }
+.rp-operator,.rp-flow-card { display:grid; gap:4px; padding:9px 10px; background:white; border:1px solid var(--line); border-radius:6px; margin:6px 0 10px; text-align:left; width:100%; font-size:12px }
+.rp-operator small,.rp-flow-list small { color:var(--muted); font-size:11px }
+.rp-flow-card:hover { border-color:var(--blue) }
+.rp-motion { stroke:#357edb; stroke-width:2.8; stroke-dasharray:6 12; stroke-linecap:round; animation:rp-stream .62s linear infinite; animation-play-state:paused }
+.rp-motion.level-2 { stroke:#078879; stroke-width:4 }
+.rp-motion.level-3 { stroke:#8035d1; stroke-width:4.5 }
+.rp-motion.reverse { animation-direction:reverse }
+.replay.running .rp-motion { animation-play-state:running }
+@keyframes rp-stream { to {stroke-dashoffset:-18} }
+@media(prefers-reduced-motion:reduce){ .rp-motion {animation:none} }
+.replay .request-window { border-inline:none; border-radius:0; margin:0; box-shadow:none }
+.replay .playhead,.replay .window-track em.playhead,.rp-now { position:absolute; inset-block:0; width:2px; background:#e35025; z-index:3; pointer-events:none }
+.rp-cursor { border:0 }
+.replay .window-list { max-height:235px }
+.replay .window-track { cursor:crosshair }
+.replay .window-track i { min-width:3px }
+@media(max-width:1040px) {
+  .rp-stage-layout { grid-template-columns:minmax(0,1fr); padding:0 }
+  .rp-task { margin:0 16px 12px }
+}
+.replay .topology-scroll .rp-node text { fill:white; font-weight:700 }
+.rp-op-nav { display:flex; justify-content:space-between; align-items:center; color:#62728d; padding-top:5px; border-top:1px solid var(--line) }
+.rp-op-nav button { font-size:11px; color:var(--blue); padding:2px }
+.rp-flow-list .text-button { margin:0 }
+.rp-flow-list .rp-line { margin:6px 0 }
+.rp-task .rp-stages button { font-weight:600 }
